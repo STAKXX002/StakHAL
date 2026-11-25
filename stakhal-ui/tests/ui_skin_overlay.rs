@@ -439,11 +439,22 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         );
 
         // Wait until initial unlock flash (600 ms) and initial periodic sweep (1.2 s) complete
+        let mut tick_first_active: Option<Duration> = None;
+        let mut tick_first_inactive: Option<Duration> = None;
+
         let wait_start = Instant::now();
-        while (ctrl2.is_header_flash_active()
-            || (win2.is_active() && ctrl2.is_shimmer_tick_active()))
-            && wait_start.elapsed() < Duration::from_millis(3500)
-        {
+        while wait_start.elapsed() < Duration::from_millis(3500) {
+            let active = ctrl2.is_shimmer_tick_active();
+            let elapsed = swap_time.elapsed();
+            if active && tick_first_active.is_none() {
+                tick_first_active = Some(elapsed);
+            }
+            if !active && tick_first_active.is_some() && tick_first_inactive.is_none() {
+                tick_first_inactive = Some(elapsed);
+            }
+            if !ctrl2.is_header_flash_active() && tick_first_inactive.is_some() {
+                break;
+            }
             glib::MainContext::default().iteration(false);
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -457,6 +468,18 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
 
         // During idle gap between 8s sweeps, tick callback sleeps cleanly (0 ticks) while scheduler stays active
         if win2.is_active() {
+            let active_at =
+                tick_first_active.expect("shimmer tick must be observed active at least once");
+            let inactive_at =
+                tick_first_inactive.expect("shimmer tick must be observed inactive after sweep");
+            let active_span = inactive_at.saturating_sub(active_at);
+            eprintln!(
+                "shimmer tick first active at {active_at:?}, first inactive at {inactive_at:?}, active span {active_span:?}"
+            );
+            assert!(
+                active_span < Duration::from_millis(3000),
+                "shimmer active span {active_span:?} must be under 3000 ms"
+            );
             let running = ctrl2.is_shimmer_running();
             let tick_active = ctrl2.is_shimmer_tick_active();
             let flash_active = ctrl2.is_header_flash_active();
