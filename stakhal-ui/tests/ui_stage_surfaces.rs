@@ -110,6 +110,11 @@ fn test_stage_css_parses_cleanly_and_colors_adwaita_surfaces() {
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
     apply_skin(&provider, ui::tokens::Palette::STAGE);
+    assert!(
+        parse_errors.borrow().is_empty(),
+        "Stage CSS parse errors after apply_skin: {:?}",
+        parse_errors.borrow()
+    );
 
     let header_bar = adw::HeaderBar::new();
     let list_box = gtk4::ListBox::builder()

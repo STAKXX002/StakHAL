@@ -5,7 +5,9 @@ use gtk4::gsk;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use stakhal_ui::{apply_skin, ui};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 fn srgb_channel_to_linear(c: u8) -> f64 {
@@ -237,14 +239,18 @@ fn test_stage_rendered_wcag_contrast() {
     };
     let _ = adw::init();
 
+    let parse_errors: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let provider = gtk4::CssProvider::new();
-    provider.connect_parsing_error(|_, section, error| {
-        eprintln!(
+    let errs_cb = Rc::clone(&parse_errors);
+    provider.connect_parsing_error(move |_, section, error| {
+        let msg = format!(
             "CSS parse error at lines {}-{}: {}",
             section.start_location().lines() + 1,
             section.end_location().lines() + 1,
             error
         );
+        eprintln!("{msg}");
+        errs_cb.borrow_mut().push(msg);
     });
     gtk4::style_context_add_provider_for_display(
         &display,
@@ -255,6 +261,11 @@ fn test_stage_rendered_wcag_contrast() {
         settings.set_gtk_enable_animations(false);
     }
     apply_skin(&provider, ui::tokens::Palette::STAGE);
+    assert!(
+        parse_errors.borrow().is_empty(),
+        "Stage CSS parse errors after apply_skin: {:?}",
+        parse_errors.borrow()
+    );
 
     let header_bar = adw::HeaderBar::new();
     header_bar.set_show_end_title_buttons(false);
