@@ -497,7 +497,12 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
                 "Shimmer tick callback must break during idle gap between 8s sweeps"
             );
         } else {
-            eprintln!("SKIPPED: window is not active (win2.is_active() == false); idle-gap shimmer assertions were not exercised");
+            let msg = "SKIPPED: window is not active (win2.is_active() == false); idle-gap shimmer assertions were not exercised";
+            if std::env::var_os("CI").is_some() {
+                panic!("{msg}");
+            } else {
+                eprintln!("{msg}");
+            }
         }
 
         // After unlock: navigate_stack must trigger the header gold flash
