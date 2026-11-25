@@ -31,18 +31,39 @@ fn wcag_contrast_rgb(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
 }
 
 fn try_render_widget_to_surface(widget: &impl IsA<gtk4::Widget>) -> Option<cairo::ImageSurface> {
-    let w = widget.width().max(1);
-    let h = widget.height().max(1);
     let paintable = gtk4::WidgetPaintable::new(Some(widget));
+    let iw = paintable.intrinsic_width();
+    let ih = paintable.intrinsic_height();
+    let w = if iw > 0 { iw } else { widget.width().max(1) };
+    let h = if ih > 0 { ih } else { widget.height().max(1) };
     let snapshot = gtk4::Snapshot::new();
     paintable.snapshot(&snapshot, w as f64, h as f64);
     let mut node = snapshot.to_node()?;
 
-    // Under X11 without a compositor, GtkWindow/AdwApplicationWindow allocates CSD shadow
-    // margins, so WidgetPaintable wraps the window's root node in a TransformNode to translate
-    // and scale to fit. Unwrapping the child node restores 1:1 coordinate alignment between
-    // widget bounds and rendered surface pixels across both X11 and Wayland.
+    eprintln!("root render node type: {:?}", node.node_type());
+    eprintln!("widget width and height: {}x{}", w, h);
+
     if let Some(tn) = node.downcast_ref::<gsk::TransformNode>() {
+        let transform = tn.transform();
+        let cat = transform.category();
+        let (dx, dy) = if cat == gsk::TransformCategory::_2dTranslate {
+            transform.to_translate()
+        } else {
+            let (_, _, x, y) = transform.to_affine();
+            (x, y)
+        };
+        let child_type = tn.child().node_type();
+        eprintln!(
+            "TransformNode category: {:?}, translation: ({}, {}), child node type: {:?}",
+            cat, dx, dy, child_type
+        );
+        assert!(
+            matches!(
+                cat,
+                gsk::TransformCategory::Identity | gsk::TransformCategory::_2dTranslate
+            ),
+            "TransformNode category must be Identity or 2D translate, got {cat:?}"
+        );
         node = tn.child();
     }
 
