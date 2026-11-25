@@ -152,6 +152,8 @@ where
     None
 }
 
+// Since animations are disabled before applying the skin, identical rendered snapshots
+// across consecutive event loop iterations confirm that layout and styling have fully settled.
 fn wait_for_stable_surface(win: &impl IsA<gtk4::Widget>) -> cairo::ImageSurface {
     let start = Instant::now();
     let timeout = Duration::from_secs(3);
@@ -162,7 +164,10 @@ fn wait_for_stable_surface(win: &impl IsA<gtk4::Widget>) -> cairo::ImageSurface 
         while glib::MainContext::default().iteration(false) {}
         if let Some(mut cur_surface) = try_render_widget_to_surface(win) {
             if let Some(mut prev) = prev_surface {
-                let matches = cur_surface.data().as_deref().ok() == prev.data().as_deref().ok();
+                let matches = match (cur_surface.data(), prev.data()) {
+                    (Ok(cur_data), Ok(prev_data)) => *cur_data == *prev_data,
+                    _ => false,
+                };
                 if matches {
                     consecutive_matches += 1;
                     if consecutive_matches >= 5 {
@@ -176,7 +181,9 @@ fn wait_for_stable_surface(win: &impl IsA<gtk4::Widget>) -> cairo::ImageSurface 
         }
         std::thread::yield_now();
     }
-    prev_surface.expect("surface must stabilize within timeout")
+    panic!(
+        "Rendered surface failed to stabilize: 3 s timeout expired with only {consecutive_matches}/5 consecutive identical frames"
+    );
 }
 
 fn assert_min_contrast(
