@@ -1,5 +1,6 @@
 use crate::state::create_icon_button;
 use crate::toolchain::serial::COMMON_BAUD_RATES;
+use crate::ui::serial_monitor::hil::{build_hil_panel, HilWidgets};
 use gtk4::prelude::*;
 
 pub struct SerialMonitorWidgets {
@@ -16,6 +17,7 @@ pub struct SerialMonitorWidgets {
     pub entry_command: gtk4::Entry,
     pub btn_send: gtk4::Button,
     pub box_quick_commands: gtk4::Box,
+    pub hil: HilWidgets,
 }
 
 pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
@@ -173,6 +175,8 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
         .margin_bottom(12)
         .build();
 
+    let hil = build_hil_panel();
+
     let serial_panel_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
@@ -180,6 +184,7 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
     serial_panel_box.append(&serial_scrolled);
     serial_panel_box.append(&input_box);
     serial_panel_box.append(&box_quick_commands);
+    serial_panel_box.append(&hil.container);
 
     SerialMonitorWidgets {
         serial_panel_box,
@@ -195,5 +200,6 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
         entry_command,
         btn_send,
         box_quick_commands,
+        hil,
     }
 }

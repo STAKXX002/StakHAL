@@ -91,6 +91,7 @@ printf("BOOT\r\n");
         entry_command: gtk4::Entry::new(),
         btn_send_command: gtk4::Button::new(),
         box_quick_commands: gtk4::Box::new(gtk4::Orientation::Horizontal, 0),
+        hil: Default::default(),
     });
 
     // 1. Non-git repo: should be disabled and Unknown status

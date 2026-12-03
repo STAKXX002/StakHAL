@@ -1114,6 +1114,7 @@ pub fn build_ui(app: &adw::Application) {
         entry_command,
         btn_send: btn_send_command,
         box_quick_commands,
+        hil,
     } = build_serial_monitor_panel();
 
     let initial_transition_duration =
@@ -1205,6 +1206,7 @@ pub fn build_ui(app: &adw::Application) {
         entry_command: entry_command.clone(),
         btn_send_command: btn_send_command.clone(),
         box_quick_commands: box_quick_commands.clone(),
+        hil,
     });
 
     ui::verify_stroke::setup_verify_stroke_area(&area_traceability_verify, Rc::clone(&state), true);

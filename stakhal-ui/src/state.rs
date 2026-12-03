@@ -484,6 +484,7 @@ pub struct AppWidgets {
     pub btn_send_command: gtk4::Button,
     #[allow(dead_code)]
     pub box_quick_commands: gtk4::Box,
+    pub hil: crate::ui::serial_monitor::HilWidgets,
 }
 
 pub fn create_icon_button(label_text: &str, icon_name: &str, is_suggested: bool) -> gtk4::Button {

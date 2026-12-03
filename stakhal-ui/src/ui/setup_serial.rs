@@ -671,6 +671,7 @@ pub fn setup_serial_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidg
     });
     widgets.entry_command.add_controller(key_controller);
 
+    crate::ui::serial_monitor::setup_hil_handlers(state, widgets);
     refresh_serial_ports(state, widgets);
 }
 
@@ -771,6 +772,7 @@ pub fn feed_hil_event(
     };
     if !actions.is_empty() {
         execute_hil_actions(actions, state, widgets);
+        crate::ui::serial_monitor::refresh_hil_ui(state, widgets);
     }
 }
 
@@ -782,7 +784,7 @@ fn process_hil_rx_data(
     widgets: &Rc<AppWidgets>,
 ) {
     let now = std::time::Instant::now();
-    let actions = {
+    let (actions, finished_now) = {
         let st = state.borrow();
         let mut ser = st.serial.borrow_mut();
         if ser.hil_runner.status() != toolchain::hil_runner::HilStatus::Running {
@@ -810,11 +812,16 @@ fn process_hil_rx_data(
                 ));
             }
         }
-        collected
+        let finished = !ser.hil_runner.status().is_active();
+        (collected, finished)
     };
 
     if !actions.is_empty() {
         execute_hil_actions(actions, state, widgets);
+        if finished_now {
+            crate::ui::serial_monitor::rebuild_hil_steps_list(state, widgets);
+        }
+        crate::ui::serial_monitor::refresh_hil_ui(state, widgets);
     }
 }
 
@@ -852,6 +859,10 @@ pub fn ensure_hil_tick_pump(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidge
         if !actions.is_empty() {
             execute_hil_actions(actions, &state_tick, &widgets_tick);
         }
+        if !still_active {
+            crate::ui::serial_monitor::rebuild_hil_steps_list(&state_tick, &widgets_tick);
+        }
+        crate::ui::serial_monitor::refresh_hil_ui(&state_tick, &widgets_tick);
 
         if still_active {
             glib::ControlFlow::Continue
