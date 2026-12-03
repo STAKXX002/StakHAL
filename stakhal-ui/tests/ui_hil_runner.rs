@@ -213,16 +213,16 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
     );
 
     panel2.hil.btn_toggle.set_active(true);
-    for _ in 0..8 {
-        std::thread::sleep(std::time::Duration::from_millis(15));
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
         while ctx.iteration(false) {}
     }
 
     let expanded_sidebar_w = panel2.hil.container.width();
     let expanded_log_w = panel2.serial_scrolled.width();
     assert!(
-        expanded_sidebar_w >= 380,
-        "Expanded Endurance sidebar width should be >= 380px, got {}",
+        (360..=430).contains(&expanded_sidebar_w),
+        "Expanded Endurance sidebar width should stay compact (360..=430px), got {}",
         expanded_sidebar_w
     );
     assert!(
@@ -230,6 +230,27 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
         "Expanded Serial Monitor log ({}) should share row with right sidebar ({})",
         expanded_log_w,
         collapsed_log_w
+    );
+
+    // Attach close notification handler (same as setup_hil_handlers) and verify smooth close.
+    panel2.hil.revealer.connect_child_revealed_notify(|rev| {
+        if !rev.reveals_child() && !rev.is_child_revealed() {
+            rev.set_visible(false);
+        }
+    });
+    panel2.hil.btn_toggle.set_active(false);
+    for _ in 0..25 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        while ctx.iteration(false) {}
+    }
+    assert!(
+        !panel2.hil.revealer.is_visible(),
+        "Revealer should hide cleanly after SlideLeft close completes"
+    );
+    assert!(
+        panel2.serial_scrolled.width() >= 1100,
+        "Serial Monitor log should reclaim full width after closing sidebar, got {}",
+        panel2.serial_scrolled.width()
     );
     probe_win.close();
 }

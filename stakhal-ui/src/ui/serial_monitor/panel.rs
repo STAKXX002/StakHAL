@@ -139,8 +139,6 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
         .vexpand(true)
         .child(&serial_log_view)
         .css_classes(vec!["card".to_string()])
-        .margin_start(16)
-        .margin_end(16)
         .build();
 
     // Command input section (for Phase 4)
@@ -163,8 +161,6 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
     let input_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(8)
-        .margin_start(16)
-        .margin_end(16)
         .margin_top(8)
         .build();
     input_box.append(&entry_command);
@@ -173,10 +169,7 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
     let box_quick_commands = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(6)
-        .margin_start(16)
-        .margin_end(16)
         .margin_top(6)
-        .margin_bottom(12)
         .build();
 
     let console_col = gtk4::Box::builder()
@@ -190,6 +183,10 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
 
     let serial_main_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_bottom(12)
         .vexpand(true)
         .build();
     serial_main_row.append(&console_col);
