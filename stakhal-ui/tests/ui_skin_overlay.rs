@@ -307,13 +307,13 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         let (buf_t0, tw0, th0) = capture_win_pixels(&win2);
         let bg_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, stack2.upcast_ref(), 0.5, 0.85);
         let btn_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, btn_shine.upcast_ref(), 0.5, 0.85);
-        while swap_time.elapsed() < Duration::from_millis(340) {
+        while swap_time.elapsed() < Duration::from_millis(450) {
             glib::MainContext::default().iteration(false);
             let cur = tokens::palette();
             if cur != tokens::Palette::DEFAULT && cur != tokens::Palette::STAGE {
                 observed_intermediate_pal = true;
             }
-            if !observed_element_gradient_split && swap_time.elapsed() >= Duration::from_millis(70)
+            if !observed_element_gradient_split && swap_time.elapsed() >= Duration::from_millis(120)
             {
                 let (buf_m, mw, mh) = capture_win_pixels(&win2);
                 let row_l = sample_from_buf(&win2, &buf_m, mw, mh, row_c.upcast_ref(), 0.12, 0.15);

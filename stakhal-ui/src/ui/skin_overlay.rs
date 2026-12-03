@@ -5,7 +5,7 @@
 //! - Per-element color wipe: assigns each visible card, row, button, heading, input, and
 //!   header into top-to-bottom stagger buckets (`stage-wipe-0` .. `stage-wipe-5`) and sweeps
 //!   a sharp `108deg` gradient with an azure/gold leading ribbon across every element's own
-//!   surface over `MORPH_DURATION_MS` (400 ms), paired with smooth `Palette::lerp` redraws
+//!   surface over `MORPH_DURATION_MS` (560 ms), paired with smooth `Palette::lerp` redraws
 //!   for Cairo canvases and the one-shot button shine.
 //! - Header shimmer: a thin strip along the header bottom edge (`height_request <= 3`,
 //!   `Align::Start` positioned at the bottom edge) sweeping a gold highlight every 8 seconds
@@ -27,7 +27,7 @@ use libadwaita as adw;
 
 use super::tokens;
 
-pub const MORPH_DURATION_MS: f64 = 400.0;
+pub const MORPH_DURATION_MS: f64 = 560.0;
 pub const WAVE_BUCKET_COUNT: usize = 6;
 pub const SHINE_DURATION_MS: u64 = 700;
 const MORPH_FRAME_INTERVAL: Duration = Duration::from_millis(15);
