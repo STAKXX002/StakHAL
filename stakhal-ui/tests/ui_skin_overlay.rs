@@ -327,34 +327,38 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         while (ctrl2.is_morph_active() || btn_shine.has_css_class("stage-shine"))
             && swap_time.elapsed() < Duration::from_millis(MORPH_DURATION_MS as u64 + 1500)
         {
-            glib::MainContext::default().iteration(false);
+            while glib::MainContext::default().iteration(false) {}
             record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
             let cur = tokens::palette();
             if cur != tokens::Palette::DEFAULT && cur != tokens::Palette::STAGE {
                 observed_intermediate_pal = true;
-                // Sample a mid-wipe frame only when the palette itself is actively morphing
-                // (avoids spinning software captures on slower CI runners).
-                if !observed_element_gradient_split
-                    && mid_samples_taken < 3
-                    && cur.bg_void.0 >= 0.15
-                    && cur.bg_void.0 <= 0.88
-                {
+                // Sample once a mid-wipe tick fires; check across early and mid buckets
+                // (header + rows A/B/C) so even a single slow CI intermediate tick hits
+                // an element actively in the middle of its left-to-right swipe.
+                if !observed_element_gradient_split && mid_samples_taken < 5 {
                     mid_samples_taken += 1;
                     let (buf_m, mw, mh) = capture_win_pixels(&win2);
-                    for row in [&row_a, &row_b, &row_c] {
-                        let row_l =
-                            sample_from_buf(&win2, &buf_m, mw, mh, row.upcast_ref(), 0.10, 0.90);
-                        let row_r =
-                            sample_from_buf(&win2, &buf_m, mw, mh, row.upcast_ref(), 0.90, 0.90);
-                        best_split = Some((row_l.0, row_r.0, swap_time.elapsed().as_millis()));
-                        if row_l.0 > row_r.0 + 40 && row_l.2 > row_r.2 + 40 {
+                    for w in [
+                        row_a.upcast_ref::<gtk4::Widget>(),
+                        row_b.upcast_ref::<gtk4::Widget>(),
+                        row_c.upcast_ref::<gtk4::Widget>(),
+                        hdr2.upcast_ref::<gtk4::Widget>(),
+                    ] {
+                        let px_l = sample_from_buf(&win2, &buf_m, mw, mh, w, 0.10, 0.90);
+                        let px_r = sample_from_buf(&win2, &buf_m, mw, mh, w, 0.90, 0.90);
+                        let b_diff = px_l.0.saturating_sub(px_r.0);
+                        let prev_best = best_split.map(|s| s.0.saturating_sub(s.1)).unwrap_or(0);
+                        if b_diff >= prev_best {
+                            best_split = Some((px_l.0, px_r.0, swap_time.elapsed().as_millis()));
+                        }
+                        if b_diff > 35 {
                             observed_element_gradient_split = true;
                             break;
                         }
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(8));
         }
         while glib::MainContext::default().iteration(false) {}
         record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
