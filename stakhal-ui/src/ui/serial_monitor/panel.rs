@@ -113,9 +113,13 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
     serial_header_bar.append(&lbl_baud);
     serial_header_bar.append(&combo_baud);
 
+    let hil = build_hil_panel();
+
     serial_header_bar.append(&btn_connect);
     serial_header_bar.append(&lbl_serial_status);
     serial_header_bar.append(&btn_clear_log);
+    serial_header_bar.append(&hil.btn_toggle);
+    serial_header_bar.append(&hil.lbl_status);
 
     let serial_log_view = gtk4::TextView::builder()
         .editable(false)
@@ -175,16 +179,27 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
         .margin_bottom(12)
         .build();
 
-    let hil = build_hil_panel();
+    let console_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
+    console_col.append(&serial_scrolled);
+    console_col.append(&input_box);
+    console_col.append(&box_quick_commands);
+
+    let serial_main_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .vexpand(true)
+        .build();
+    serial_main_row.append(&console_col);
+    serial_main_row.append(&hil.revealer);
 
     let serial_panel_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
     serial_panel_box.append(&serial_header_bar);
-    serial_panel_box.append(&serial_scrolled);
-    serial_panel_box.append(&input_box);
-    serial_panel_box.append(&box_quick_commands);
-    serial_panel_box.append(&hil.container);
+    serial_panel_box.append(&serial_main_row);
 
     SerialMonitorWidgets {
         serial_panel_box,

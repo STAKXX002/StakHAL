@@ -58,23 +58,23 @@ fn caption_label(text: &str) -> gtk4::Label {
 pub fn build_hil_panel() -> HilWidgets {
     let container = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(6)
-        .margin_start(16)
+        .spacing(10)
+        .width_request(430)
+        .vexpand(true)
         .margin_end(16)
-        .margin_top(6)
         .margin_bottom(12)
         .css_classes(vec!["card".to_string()])
         .build();
 
     let btn_toggle = gtk4::ToggleButton::builder()
-        .label("ENDURANCE SOAK TEST")
+        .label("Endurance")
         .active(false)
         .css_classes(vec![
             "stakhal-btn".to_string(),
             "flat".to_string(),
             "caption".to_string(),
         ])
-        .tooltip_text("Expand/collapse repeatable hardware-in-the-loop soak test runner")
+        .tooltip_text("Show/hide repeatable hardware-in-the-loop soak test panel")
         .build();
     btn_toggle.set_cursor_from_name(Some("pointer"));
 
@@ -89,10 +89,16 @@ pub fn build_hil_panel() -> HilWidgets {
         ])
         .build();
 
-    let lbl_header_summary = gtk4::Label::builder()
-        .label("No active test")
-        .hexpand(true)
+    let lbl_sidebar_title = gtk4::Label::builder()
+        .label("[ ENDURANCE SOAK TEST ]")
         .halign(gtk4::Align::Start)
+        .css_classes(vec!["caption".to_string(), "data-mono".to_string()])
+        .build();
+
+    let lbl_header_summary = gtk4::Label::builder()
+        .label("0 step(s) configured")
+        .hexpand(true)
+        .halign(gtk4::Align::End)
         .css_classes(vec![
             "caption".to_string(),
             "dim-label".to_string(),
@@ -103,19 +109,17 @@ pub fn build_hil_panel() -> HilWidgets {
     let header_bar = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(8)
-        .margin_start(8)
-        .margin_end(8)
-        .margin_top(6)
-        .margin_bottom(6)
+        .margin_start(10)
+        .margin_end(10)
+        .margin_top(10)
         .build();
-    header_bar.append(&btn_toggle);
-    header_bar.append(&lbl_status);
+    header_bar.append(&lbl_sidebar_title);
     header_bar.append(&lbl_header_summary);
 
-    // Step Builder Row
+    // Step Builder (2 compact rows for clean right-side column width)
     let entry_cmd = gtk4::Entry::builder()
-        .placeholder_text("Cmd (e.g. GO)")
-        .width_chars(10)
+        .placeholder_text("Cmd (GO)")
+        .width_chars(8)
         .css_classes(vec!["data-mono".to_string()])
         .build();
 
@@ -129,6 +133,16 @@ pub fn build_hil_panel() -> HilWidgets {
         .hexpand(true)
         .css_classes(vec!["data-mono".to_string()])
         .build();
+
+    let step_row_top = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    step_row_top.append(&caption_label("CMD:"));
+    step_row_top.append(&entry_cmd);
+    step_row_top.append(&caption_label("GATE:"));
+    step_row_top.append(&combo_gate);
+    step_row_top.append(&entry_target);
 
     let spin_dwell_ms = gtk4::SpinButton::with_range(0.0, 60_000.0, 25.0);
     spin_dwell_ms.set_value(50.0);
@@ -147,20 +161,17 @@ pub fn build_hil_panel() -> HilWidgets {
         .build();
     btn_add_step.set_cursor_from_name(Some("pointer"));
 
-    let step_builder_row = gtk4::Box::builder()
+    let step_row_bottom = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(6)
         .build();
-    step_builder_row.append(&caption_label("CMD:"));
-    step_builder_row.append(&entry_cmd);
-    step_builder_row.append(&caption_label("GATE:"));
-    step_builder_row.append(&combo_gate);
-    step_builder_row.append(&entry_target);
-    step_builder_row.append(&caption_label("DWELL:"));
-    step_builder_row.append(&spin_dwell_ms);
-    step_builder_row.append(&caption_label("TIMEOUT:"));
-    step_builder_row.append(&spin_timeout_ms);
-    step_builder_row.append(&btn_add_step);
+    step_row_bottom.append(&caption_label("DWELL:"));
+    step_row_bottom.append(&spin_dwell_ms);
+    step_row_bottom.append(&caption_label("TIMEOUT:"));
+    step_row_bottom.append(&spin_timeout_ms);
+    let step_spacer = gtk4::Box::builder().hexpand(true).build();
+    step_row_bottom.append(&step_spacer);
+    step_row_bottom.append(&btn_add_step);
 
     // Step sequence list
     let list_steps = gtk4::ListBox::builder()
@@ -168,21 +179,22 @@ pub fn build_hil_panel() -> HilWidgets {
         .css_classes(vec!["card".to_string()])
         .build();
     let list_scrolled = gtk4::ScrolledWindow::builder()
-        .min_content_height(64)
-        .max_content_height(130)
+        .min_content_height(110)
+        .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .vscrollbar_policy(gtk4::PolicyType::Automatic)
         .child(&list_steps)
         .build();
 
-    // Config Row (iterations, e-stop, fault patterns, boot guard)
+    // Config Block (2 compact rows)
     let spin_iterations = gtk4::SpinButton::with_range(1.0, 100_000.0, 10.0);
     spin_iterations.set_value(100.0);
-    spin_iterations.set_width_chars(7);
+    spin_iterations.set_width_chars(6);
 
     let entry_estop_cmd = gtk4::Entry::builder()
         .text("STOP")
-        .width_chars(9)
+        .width_chars(8)
+        .hexpand(true)
         .css_classes(vec!["data-mono".to_string()])
         .tooltip_text("Emergency stop command transmitted immediately if any fault occurs")
         .build();
@@ -201,21 +213,27 @@ pub fn build_hil_panel() -> HilWidgets {
         .tooltip_text("Fault immediately if firmware boot banner appears mid-test")
         .build();
 
-    let config_row = gtk4::Box::builder()
+    let config_row_top = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(8)
+        .spacing(6)
         .build();
-    config_row.append(&caption_label("ITERS:"));
-    config_row.append(&spin_iterations);
-    config_row.append(&caption_label("E-STOP CMD:"));
-    config_row.append(&entry_estop_cmd);
-    config_row.append(&caption_label("FAULT RX:"));
-    config_row.append(&entry_fault_patterns);
-    config_row.append(&chk_stop_on_boot);
+    config_row_top.append(&caption_label("ITERS:"));
+    config_row_top.append(&spin_iterations);
+    config_row_top.append(&caption_label("E-STOP:"));
+    config_row_top.append(&entry_estop_cmd);
+    config_row_top.append(&chk_stop_on_boot);
 
-    // Controls + Progress Row
+    let config_row_bottom = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    config_row_bottom.append(&caption_label("FAULT RX:"));
+    config_row_bottom.append(&entry_fault_patterns);
+
+    // Controls + Progress Block
     let btn_run = gtk4::Button::builder()
         .label("Run")
+        .hexpand(true)
         .css_classes(vec![
             "stakhal-btn".to_string(),
             "suggested-action".to_string(),
@@ -242,7 +260,7 @@ pub fn build_hil_panel() -> HilWidgets {
     btn_stop.set_cursor_from_name(Some("pointer"));
 
     let btn_copy_report = gtk4::Button::builder()
-        .label("Copy Report")
+        .label("Report")
         .css_classes(vec!["stakhal-btn".to_string(), "flat".to_string()])
         .tooltip_text("Copy HIL test timing & fault summary report to clipboard")
         .build();
@@ -255,19 +273,18 @@ pub fn build_hil_panel() -> HilWidgets {
 
     let lbl_metrics = gtk4::Label::builder()
         .label("Iter 0/100 · Steps 0 · 0.0 s")
+        .halign(gtk4::Align::Start)
+        .wrap(true)
         .css_classes(vec!["caption".to_string(), "data-mono".to_string()])
-        .valign(gtk4::Align::Center)
         .build();
 
     let controls_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(8)
+        .spacing(6)
         .build();
     controls_row.append(&btn_run);
     controls_row.append(&btn_pause);
     controls_row.append(&btn_stop);
-    controls_row.append(&progress_bar);
-    controls_row.append(&lbl_metrics);
     controls_row.append(&btn_copy_report);
 
     let lbl_result_banner = gtk4::Label::builder()
@@ -284,24 +301,30 @@ pub fn build_hil_panel() -> HilWidgets {
     let inner_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(8)
+        .vexpand(true)
         .margin_start(10)
         .margin_end(10)
         .margin_bottom(10)
         .build();
-    inner_box.append(&step_builder_row);
+    inner_box.append(&step_row_top);
+    inner_box.append(&step_row_bottom);
     inner_box.append(&list_scrolled);
-    inner_box.append(&config_row);
+    inner_box.append(&config_row_top);
+    inner_box.append(&config_row_bottom);
     inner_box.append(&controls_row);
+    inner_box.append(&progress_bar);
+    inner_box.append(&lbl_metrics);
     inner_box.append(&lbl_result_banner);
+
+    container.append(&header_bar);
+    container.append(&inner_box);
 
     let revealer = gtk4::Revealer::builder()
         .reveal_child(false)
-        .transition_type(gtk4::RevealerTransitionType::SlideDown)
-        .child(&inner_box)
+        .transition_type(gtk4::RevealerTransitionType::SlideLeft)
+        .vexpand(true)
+        .child(&container)
         .build();
-
-    container.append(&header_bar);
-    container.append(&revealer);
 
     HilWidgets {
         container,
