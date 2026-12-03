@@ -317,26 +317,30 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
                 }
             };
 
-        glib::MainContext::default().iteration(false);
+        while glib::MainContext::default().iteration(false) {}
         record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
-        let (buf_t0, tw0, th0) = capture_win_pixels(&win2);
-        let bg_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, stack2.upcast_ref(), 0.5, 0.85);
-        let btn_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, btn_shine.upcast_ref(), 0.5, 0.85);
 
-        let mut mid_samples_taken = 0usize;
+        let sample_thresholds = [0.06, 0.25, 0.48, 0.70];
+        let mut next_sample_idx = 0usize;
         while (ctrl2.is_morph_active() || btn_shine.has_css_class("stage-shine"))
-            && swap_time.elapsed() < Duration::from_millis(MORPH_DURATION_MS as u64 + 1500)
+            && swap_time.elapsed() < Duration::from_millis(MORPH_DURATION_MS as u64 + 2500)
         {
             while glib::MainContext::default().iteration(false) {}
             record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
             let cur = tokens::palette();
             if cur != tokens::Palette::DEFAULT && cur != tokens::Palette::STAGE {
                 observed_intermediate_pal = true;
-                // Sample once a mid-wipe tick fires; check across early and mid buckets
-                // (header + rows A/B/C) so even a single slow CI intermediate tick hits
-                // an element actively in the middle of its left-to-right swipe.
-                if !observed_element_gradient_split && mid_samples_taken < 5 {
-                    mid_samples_taken += 1;
+                // Sample at spread-out palette milestones [6%, 25%, 48%, 70%] so slow CI runs
+                // sample early ticks and fast runners don't burn all captures before buckets wipe.
+                if !observed_element_gradient_split
+                    && next_sample_idx < sample_thresholds.len()
+                    && cur.bg_void.0 >= sample_thresholds[next_sample_idx]
+                {
+                    while next_sample_idx < sample_thresholds.len()
+                        && cur.bg_void.0 >= sample_thresholds[next_sample_idx]
+                    {
+                        next_sample_idx += 1;
+                    }
                     let (buf_m, mw, mh) = capture_win_pixels(&win2);
                     for w in [
                         row_a.upcast_ref::<gtk4::Widget>(),
@@ -371,7 +375,7 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         let row_after_r =
             sample_from_buf(&win2, &buf_after, aw, ah, row_c.upcast_ref(), 0.90, 0.90);
         eprintln!(
-            "wipe samples: bg=({bg_before:?} -> {bg_t0:?} -> {bg_after:?}) btn=({btn_before:?} -> {btn_t0:?} -> {btn_after:?}) hdr=({hdr_before:?} -> {hdr_after:?}) row=({row_before_l:?} -> {row_after_r:?}) best_split={best_split:?} split={observed_element_gradient_split} redraws={} pal_mid={observed_intermediate_pal}",
+            "wipe samples: bg=({bg_before:?} -> {bg_after:?}) btn=({btn_before:?} -> {btn_after:?}) hdr=({hdr_before:?} -> {hdr_after:?}) row=({row_before_l:?} -> {row_after_r:?}) best_split={best_split:?} split={observed_element_gradient_split} redraws={} pal_mid={observed_intermediate_pal}",
             redraw_count.get()
         );
 
