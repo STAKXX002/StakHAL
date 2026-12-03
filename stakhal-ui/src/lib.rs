@@ -1232,6 +1232,8 @@ pub fn build_ui(app: &adw::Application) {
     let css_provider_swap = css_provider.clone();
     let widgets_swap = Rc::clone(&widgets);
     let launch_area_swap = launch_overlay_area.clone();
+    let widgets_morph = Rc::clone(&widgets);
+    let launch_area_morph = launch_overlay_area.clone();
     let skin_ctrl = ui::skin_overlay::SkinOverlayController::setup(
         &window,
         &skin_overlay,
@@ -1246,6 +1248,9 @@ pub fn build_ui(app: &adw::Application) {
         }),
     );
     skin_ctrl.set_shine_target(&widgets.btn_build_flash);
+    skin_ctrl.set_on_palette_redraw(Rc::new(move || {
+        queue_draw_all_canvases(&widgets_morph, launch_area_morph.as_ref());
+    }));
     ui::skin_overlay::register_stack_header_flash(&stack, &skin_ctrl);
     setup_konami_key_controller(&window, &state, &widgets, &skin_ctrl);
 
