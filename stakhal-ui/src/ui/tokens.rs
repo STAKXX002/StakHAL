@@ -48,6 +48,29 @@ impl ColorToken {
     pub const fn rgb(&self) -> (f64, f64, f64) {
         self.rgb
     }
+
+    /// Linearly interpolate the normalized RGB channel values between `self` and `other`.
+    pub fn lerp(self, other: Self, t: f64) -> Self {
+        let tc = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if tc <= 0.0 {
+            return self;
+        }
+        if tc >= 1.0 {
+            return other;
+        }
+        Self {
+            hex: other.hex,
+            rgb: (
+                (self.rgb.0 + (other.rgb.0 - self.rgb.0) * tc).clamp(0.0, 1.0),
+                (self.rgb.1 + (other.rgb.1 - self.rgb.1) * tc).clamp(0.0, 1.0),
+                (self.rgb.2 + (other.rgb.2 - self.rgb.2) * tc).clamp(0.0, 1.0),
+            ),
+        }
+    }
 }
 
 impl std::ops::Deref for ColorToken {
@@ -139,6 +162,46 @@ impl Palette {
         azure: ColorToken::new("#59A0CF", (89.0 / 255.0, 160.0 / 255.0, 207.0 / 255.0)),
         pin_active: ColorToken::new("#2E6DB4", (46.0 / 255.0, 109.0 / 255.0, 180.0 / 255.0)),
     };
+
+    /// Linearly interpolate all palette color tokens from `from` toward `to` at `t in [0.0, 1.0]`.
+    pub fn lerp(from: &Self, to: &Self, t: f64) -> Self {
+        let tc = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if tc <= 0.0 {
+            return *from;
+        }
+        if tc >= 1.0 {
+            return *to;
+        }
+        Self {
+            bg_void: from.bg_void.lerp(to.bg_void, tc),
+            bg_panel: from.bg_panel.lerp(to.bg_panel, tc),
+            bg_raised: from.bg_raised.lerp(to.bg_raised, tc),
+            border_hair: from.border_hair.lerp(to.border_hair, tc),
+            text_primary: from.text_primary.lerp(to.text_primary, tc),
+            text_muted: from.text_muted.lerp(to.text_muted, tc),
+            state_ready: from.state_ready.lerp(to.state_ready, tc),
+            state_active: from.state_active.lerp(to.state_active, tc),
+            state_error: from.state_error.lerp(to.state_error, tc),
+            accent: from.accent.lerp(to.accent, tc),
+            accent_hover: from.accent_hover.lerp(to.accent_hover, tc),
+            accent_pressed: from.accent_pressed.lerp(to.accent_pressed, tc),
+            gold: from.gold.lerp(to.gold, tc),
+            gold_light: from.gold_light.lerp(to.gold_light, tc),
+            gold_deep: from.gold_deep.lerp(to.gold_deep, tc),
+            header: from.header.lerp(to.header, tc),
+            header_fg: from.header_fg.lerp(to.header_fg, tc),
+            line: from.line.lerp(to.line, tc),
+            node_border: from.node_border.lerp(to.node_border, tc),
+            text_strong: from.text_strong.lerp(to.text_strong, tc),
+            sky: from.sky.lerp(to.sky, tc),
+            azure: from.azure.lerp(to.azure, tc),
+            pin_active: from.pin_active.lerp(to.pin_active, tc),
+        }
+    }
 }
 
 thread_local! {
@@ -458,6 +521,41 @@ mod tests {
         assert_eq!(palette(), Palette::STAGE);
         set_palette(Palette::DEFAULT);
         assert_eq!(palette(), Palette::DEFAULT);
+    }
+
+    #[test]
+    fn test_palette_lerp_bounds_and_endpoints() {
+        assert_eq!(
+            Palette::lerp(&Palette::DEFAULT, &Palette::STAGE, 0.0),
+            Palette::DEFAULT
+        );
+        assert_eq!(
+            Palette::lerp(&Palette::DEFAULT, &Palette::STAGE, -1.0),
+            Palette::DEFAULT
+        );
+        assert_eq!(
+            Palette::lerp(&Palette::DEFAULT, &Palette::STAGE, f64::NAN),
+            Palette::DEFAULT
+        );
+        assert_eq!(
+            Palette::lerp(&Palette::DEFAULT, &Palette::STAGE, 1.0),
+            Palette::STAGE
+        );
+        assert_eq!(
+            Palette::lerp(&Palette::DEFAULT, &Palette::STAGE, 2.0),
+            Palette::STAGE
+        );
+
+        let mid = Palette::lerp(&Palette::DEFAULT, &Palette::STAGE, 0.5);
+        assert_ne!(mid, Palette::DEFAULT);
+        assert_ne!(mid, Palette::STAGE);
+        assert!(
+            mid.bg_void.0 > Palette::DEFAULT.bg_void.0 && mid.bg_void.0 < Palette::STAGE.bg_void.0
+        );
+        assert!(
+            mid.text_primary.0 < Palette::DEFAULT.text_primary.0
+                && mid.text_primary.0 > Palette::STAGE.text_primary.0
+        );
     }
 
     fn srgb_to_linear(c: f64) -> f64 {
