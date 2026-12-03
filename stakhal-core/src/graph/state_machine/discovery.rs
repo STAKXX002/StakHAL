@@ -58,6 +58,7 @@ pub fn discover_state_machines_in_file(
 
     // 3. Match each variable to its enum definition (qualifying only variables with guarded dispatch)
     let mut candidates = Vec::new();
+    let mut discovered_enums = HashSet::new();
     for var in variables {
         if let Some(enum_def) = enum_map.get(&var.enum_type) {
             let known_variants: HashSet<String> = enum_def.variants.iter().cloned().collect();
@@ -66,6 +67,7 @@ pub fn discover_state_machines_in_file(
             {
                 let id = format!("{}_{}", var.enum_type, var.name);
                 let display_name = format!("{} ({})", var.enum_type, var.name);
+                discovered_enums.insert(enum_def.name.clone());
                 candidates.push(StateMachineCandidate {
                     id,
                     display_name,
@@ -73,6 +75,23 @@ pub fn discover_state_machines_in_file(
                     var,
                 });
             }
+        }
+    }
+
+    // 4. Fallback pass: table-driven / computed-stage enum state machines
+    for enum_def in enum_map.values() {
+        if discovered_enums.contains(&enum_def.name) {
+            continue;
+        }
+        if let Some(cand) = super::table_driven::discover_table_driven_candidate(
+            root,
+            source_bytes,
+            &source,
+            &path_str,
+            enum_def,
+        ) {
+            discovered_enums.insert(enum_def.name.clone());
+            candidates.push(cand);
         }
     }
 
@@ -192,6 +211,7 @@ pub fn discover_state_machines_in_project(
 
     let mut candidates = Vec::new();
     let mut seen = HashSet::new();
+    let mut discovered_enums = HashSet::new();
     for var in variables {
         if let Some(enum_def) = enum_map.get(&var.enum_type) {
             let key = (
@@ -222,12 +242,38 @@ pub fn discover_state_machines_in_project(
                 if qualifies {
                     let id = format!("{}_{}", var.enum_type, var.name);
                     let display_name = format!("{} ({})", var.enum_type, var.name);
+                    discovered_enums.insert(enum_def.name.clone());
                     candidates.push(StateMachineCandidate {
                         id,
                         display_name,
                         enum_def: enum_def.clone(),
                         var,
                     });
+                }
+            }
+        }
+    }
+
+    // Fallback pass: discover table-driven / computed-stage enum state machines
+    for enum_def in enum_map.values() {
+        if discovered_enums.contains(&enum_def.name) {
+            continue;
+        }
+        for c_path in &c_files {
+            if let Ok(source) = fs::read_to_string(c_path) {
+                if let Some(tree) = parser.parse(&source, None) {
+                    let path_str = c_path.to_string_lossy().to_string();
+                    if let Some(cand) = super::table_driven::discover_table_driven_candidate(
+                        tree.root_node(),
+                        source.as_bytes(),
+                        &source,
+                        &path_str,
+                        enum_def,
+                    ) {
+                        discovered_enums.insert(enum_def.name.clone());
+                        candidates.push(cand);
+                        break;
+                    }
                 }
             }
         }
