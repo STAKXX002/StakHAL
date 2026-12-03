@@ -40,6 +40,9 @@ pub struct SerialState {
     pub serial_session: Option<crate::toolchain::serial::ActiveSerialSession>,
     pub serial_command_history: Vec<String>,
     pub serial_history_index: Option<usize>,
+    pub hil_runner: crate::toolchain::hil_runner::HilRunner,
+    pub hil_draft_steps: Vec<crate::toolchain::hil_runner::HilStep>,
+    pub hil_tick_active: bool,
 }
 
 impl Default for SerialState {
@@ -53,6 +56,9 @@ impl Default for SerialState {
             serial_session: None,
             serial_command_history: Vec::new(),
             serial_history_index: None,
+            hil_runner: crate::toolchain::hil_runner::HilRunner::new(),
+            hil_draft_steps: Vec::new(),
+            hil_tick_active: false,
         }
     }
 }

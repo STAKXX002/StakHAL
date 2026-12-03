@@ -103,9 +103,8 @@ pub fn attach_serial_rx_pump(
                         &data,
                     );
 
-                    if let Some((hash, is_dirty)) =
-                        toolchain::traceability::parse_build_banner_line(&data)
-                    {
+                    let parsed_banner = toolchain::traceability::parse_build_banner_line(&data);
+                    if let Some((ref hash, is_dirty)) = parsed_banner {
                         {
                             let st = state_timer.borrow();
                             let mut bt = st.build_trace.borrow_mut();
@@ -123,6 +122,7 @@ pub fn attach_serial_rx_pump(
                     }
 
                     // Live state machine transition recognition (Phase 5)
+                    let mut matched_state_for_hil: Option<String> = None;
                     let is_serial_connected =
                         state_timer.borrow().serial.borrow().is_serial_connected;
                     if is_serial_connected {
@@ -148,6 +148,7 @@ pub fn attach_serial_rx_pump(
                                     &known_nodes,
                                 )
                             {
+                                matched_state_for_hil = Some(matched_node.clone());
                                 let is_diagram_open =
                                     widgets_timer.stack.visible_child_name().as_deref()
                                         == Some("state_diagram");
@@ -197,6 +198,14 @@ pub fn attach_serial_rx_pump(
                             }
                         }
                     }
+
+                    process_hil_rx_data(
+                        &data,
+                        parsed_banner.as_ref(),
+                        matched_state_for_hil.as_deref(),
+                        &state_timer,
+                        &widgets_timer,
+                    );
                 }
                 crate::toolchain::serial::SerialRxEvent::Error(err) => {
                     append_serial_text(
@@ -204,12 +213,22 @@ pub fn attach_serial_rx_pump(
                         &widgets_timer.serial_scrolled,
                         &format!("\n[SERIAL ERROR] {}\n", err),
                     );
+                    feed_hil_event(
+                        toolchain::hil_runner::HilEvent::SerialError(err),
+                        &state_timer,
+                        &widgets_timer,
+                    );
                 }
                 crate::toolchain::serial::SerialRxEvent::Disconnected => {
                     append_serial_text(
                         &widgets_timer.serial_log_view,
                         &widgets_timer.serial_scrolled,
                         "\n[SERIAL] Port disconnected.\n",
+                    );
+                    feed_hil_event(
+                        toolchain::hil_runner::HilEvent::SerialDisconnected,
+                        &state_timer,
+                        &widgets_timer,
                     );
                     let has_ports = {
                         let st = state_timer.borrow();
@@ -653,4 +672,191 @@ pub fn setup_serial_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidg
     widgets.entry_command.add_controller(key_controller);
 
     refresh_serial_ports(state, widgets);
+}
+
+fn send_hil_raw_command(cmd: &str, state: &Rc<RefCell<AppState>>) -> bool {
+    let tx_sender = {
+        let st = state.borrow();
+        let ser = st.serial.borrow();
+        if !ser.is_serial_connected {
+            None
+        } else {
+            ser.serial_session.as_ref().map(|s| s.tx_cmd.clone())
+        }
+    };
+
+    let Some(tx_cmd) = tx_sender else {
+        return false;
+    };
+
+    tx_cmd
+        .send(crate::toolchain::serial::SerialTxCommand::Send(format!(
+            "{}\r\n",
+            cmd
+        )))
+        .is_ok()
+}
+
+/// Executes output actions emitted by [`toolchain::hil_runner::HilRunner`].
+pub fn execute_hil_actions(
+    actions: Vec<toolchain::hil_runner::HilAction>,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
+    for action in actions {
+        match action {
+            toolchain::hil_runner::HilAction::SendCommand {
+                command,
+                iteration,
+                step_index,
+            } => {
+                if send_hil_raw_command(&command, state) {
+                    append_serial_text(
+                        &widgets.serial_log_view,
+                        &widgets.serial_scrolled,
+                        &format!("[HIL I{}:S{}] > {}\n", iteration, step_index + 1, command),
+                    );
+                } else {
+                    append_serial_text(
+                        &widgets.serial_log_view,
+                        &widgets.serial_scrolled,
+                        &format!(
+                            "[HIL] Failed to transmit '{}' (port disconnected)\n",
+                            command
+                        ),
+                    );
+                }
+            }
+            toolchain::hil_runner::HilAction::SendEmergencyStop { command, reason } => {
+                let sent = send_hil_raw_command(&command, state);
+                let tag = if sent {
+                    "sent"
+                } else {
+                    "skipped (disconnected)"
+                };
+                append_serial_text(
+                    &widgets.serial_log_view,
+                    &widgets.serial_scrolled,
+                    &format!("\n[HIL E-STOP {}] > {} ({})\n", tag, command, reason),
+                );
+                widgets
+                    .toast_overlay
+                    .add_toast(adw::Toast::new(&format!("HIL FAULT: {}", reason)));
+            }
+            toolchain::hil_runner::HilAction::LogMessage(msg) => {
+                append_serial_text(
+                    &widgets.serial_log_view,
+                    &widgets.serial_scrolled,
+                    &format!("\n{}\n", msg),
+                );
+            }
+        }
+    }
+}
+
+/// Feeds an event into the active HIL runner and dispatches any resulting actions.
+pub fn feed_hil_event(
+    event: toolchain::hil_runner::HilEvent,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
+    let now = std::time::Instant::now();
+    let actions = {
+        let st = state.borrow();
+        let mut ser = st.serial.borrow_mut();
+        if ser.hil_runner.status() != toolchain::hil_runner::HilStatus::Running {
+            return;
+        }
+        ser.hil_runner.handle_event(event, now)
+    };
+    if !actions.is_empty() {
+        execute_hil_actions(actions, state, widgets);
+    }
+}
+
+fn process_hil_rx_data(
+    data: &str,
+    parsed_banner: Option<&(String, bool)>,
+    matched_state: Option<&str>,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
+    let now = std::time::Instant::now();
+    let actions = {
+        let st = state.borrow();
+        let mut ser = st.serial.borrow_mut();
+        if ser.hil_runner.status() != toolchain::hil_runner::HilStatus::Running {
+            return;
+        }
+
+        let mut collected = Vec::new();
+        if let Some((hash, is_dirty)) = parsed_banner {
+            collected.extend(ser.hil_runner.handle_event(
+                toolchain::hil_runner::HilEvent::BootBanner {
+                    hash: hash.clone(),
+                    is_dirty: *is_dirty,
+                },
+                now,
+            ));
+        }
+        if ser.hil_runner.status() == toolchain::hil_runner::HilStatus::Running {
+            collected.extend(ser.hil_runner.push_serial_chunk(data, now));
+        }
+        if ser.hil_runner.status() == toolchain::hil_runner::HilStatus::Running {
+            if let Some(node) = matched_state {
+                collected.extend(ser.hil_runner.handle_event(
+                    toolchain::hil_runner::HilEvent::MatchedState(node.to_string()),
+                    now,
+                ));
+            }
+        }
+        collected
+    };
+
+    if !actions.is_empty() {
+        execute_hil_actions(actions, state, widgets);
+    }
+}
+
+/// Starts a 25 ms local timer driving HIL step timeouts and dwell windows while active.
+pub fn ensure_hil_tick_pump(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    {
+        let st = state.borrow();
+        let mut ser = st.serial.borrow_mut();
+        if ser.hil_tick_active || !ser.hil_runner.status().is_active() {
+            return;
+        }
+        ser.hil_tick_active = true;
+    }
+
+    let state_tick = Rc::clone(state);
+    let widgets_tick = Rc::clone(widgets);
+    glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
+        let now = std::time::Instant::now();
+        let (actions, still_active) = {
+            let st = state_tick.borrow();
+            let mut ser = st.serial.borrow_mut();
+            let actions = if ser.hil_runner.status() == toolchain::hil_runner::HilStatus::Running {
+                ser.hil_runner
+                    .handle_event(toolchain::hil_runner::HilEvent::Tick(now), now)
+            } else {
+                Vec::new()
+            };
+            let active = ser.hil_runner.status().is_active();
+            if !active {
+                ser.hil_tick_active = false;
+            }
+            (actions, active)
+        };
+
+        if !actions.is_empty() {
+            execute_hil_actions(actions, &state_tick, &widgets_tick);
+        }
+
+        if still_active {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
+        }
+    });
 }
