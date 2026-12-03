@@ -31,7 +31,6 @@ pub const MORPH_DURATION_MS: f64 = 560.0;
 pub const WAVE_BUCKET_COUNT: usize = 6;
 pub const SHINE_DURATION_MS: u64 = 700;
 const MORPH_FRAME_INTERVAL: Duration = Duration::from_millis(15);
-const MAX_MORPH_FRAME_STEP_MS: f64 = 110.0;
 
 pub const HEADER_FLASH_DURATION_MS: f64 = 600.0;
 pub const HEADER_FLASH_MAX_ALPHA: f64 = 0.6;
@@ -941,21 +940,18 @@ impl SkinOverlayController {
         tokens::set_palette(from_pal);
         self.redraw_palettes();
 
-        let prev_tick_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let start_time: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let last_step_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
-        let elapsed_accum_ms: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
         let ctrl_tick = self.clone();
         self.0.window.add_tick_callback(move |_, _| {
             let now = Instant::now();
-            let dt_ms = match prev_tick_at.get() {
-                Some(prev) => now
-                    .saturating_duration_since(prev)
-                    .as_secs_f64()
-                    .mul_add(1000.0, 0.0)
-                    .min(MAX_MORPH_FRAME_STEP_MS),
-                None => 0.0,
+            let start = match start_time.get() {
+                Some(s) => s,
+                None => {
+                    start_time.set(Some(now));
+                    now
+                }
             };
-            prev_tick_at.set(Some(now));
 
             if ctrl_tick.0.closed.get() || !tokens::motion::is_animations_enabled() {
                 tokens::set_palette(to_pal);
@@ -964,8 +960,7 @@ impl SkinOverlayController {
                 return glib::ControlFlow::Break;
             }
 
-            let elapsed_ms = elapsed_accum_ms.get() + dt_ms;
-            elapsed_accum_ms.set(elapsed_ms);
+            let elapsed_ms = now.saturating_duration_since(start).as_secs_f64() * 1000.0;
             let linear_t = (elapsed_ms / MORPH_DURATION_MS).clamp(0.0, 1.0);
             if elapsed_ms >= MORPH_DURATION_MS {
                 tokens::set_palette(to_pal);
@@ -979,7 +974,7 @@ impl SkinOverlayController {
                 .is_none_or(|prev| now.saturating_duration_since(prev) >= MORPH_FRAME_INTERVAL);
             if should_step {
                 last_step_at.set(Some(now));
-                let canvas_t = morph_tier_progress(linear_t, 0.04, 0.90);
+                let canvas_t = morph_tier_progress(linear_t, 0.12, 0.85);
                 tokens::set_palette(tokens::Palette::lerp(&from_pal, &to_pal, canvas_t));
                 ctrl_tick.redraw_palettes();
                 morph_provider.load_from_string(&morph_frame_css(&from_pal, &to_pal, linear_t));
