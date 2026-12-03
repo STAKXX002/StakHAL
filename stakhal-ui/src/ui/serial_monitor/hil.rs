@@ -59,7 +59,7 @@ pub fn build_hil_panel() -> HilWidgets {
     let container = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(10)
-        .width_request(430)
+        .width_request(390)
         .vexpand(true)
         .margin_end(16)
         .margin_bottom(12)
@@ -69,12 +69,8 @@ pub fn build_hil_panel() -> HilWidgets {
     let btn_toggle = gtk4::ToggleButton::builder()
         .label("Endurance")
         .active(false)
-        .css_classes(vec![
-            "stakhal-btn".to_string(),
-            "flat".to_string(),
-            "caption".to_string(),
-        ])
-        .tooltip_text("Show/hide repeatable hardware-in-the-loop soak test panel")
+        .css_classes(vec!["stakhal-btn".to_string(), "caption".to_string()])
+        .tooltip_text("Show/hide hardware-in-the-loop endurance soak test panel")
         .build();
     btn_toggle.set_cursor_from_name(Some("pointer"));
 
@@ -116,33 +112,41 @@ pub fn build_hil_panel() -> HilWidgets {
     header_bar.append(&lbl_sidebar_title);
     header_bar.append(&lbl_header_summary);
 
-    // Step Builder (2 compact rows for clean right-side column width)
+    // Step Builder (3 compact rows so nothing clips in a 390px sidebar)
     let entry_cmd = gtk4::Entry::builder()
-        .placeholder_text("Cmd (GO)")
-        .width_chars(8)
+        .placeholder_text("Command (e.g. GO, CAL)")
+        .hexpand(true)
+        .width_chars(10)
         .css_classes(vec!["data-mono".to_string()])
         .build();
 
     let combo_gate = gtk4::DropDown::from_strings(&["State", "Match", "Delay"]);
     combo_gate.set_cursor_from_name(Some("pointer"));
-    combo_gate.set_css_classes(&["stakhal-btn", "flat"]);
+    combo_gate.set_css_classes(&["stakhal-btn"]);
     combo_gate.set_tooltip_text(Some("Feedback condition required before advancing step"));
 
     let entry_target = gtk4::Entry::builder()
-        .placeholder_text("Expected state / text")
+        .placeholder_text("Expected state (e.g. RUN)")
         .hexpand(true)
+        .width_chars(14)
         .css_classes(vec!["data-mono".to_string()])
         .build();
 
-    let step_row_top = gtk4::Box::builder()
+    let step_row_cmd = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(6)
         .build();
-    step_row_top.append(&caption_label("CMD:"));
-    step_row_top.append(&entry_cmd);
-    step_row_top.append(&caption_label("GATE:"));
-    step_row_top.append(&combo_gate);
-    step_row_top.append(&entry_target);
+    step_row_cmd.append(&caption_label("CMD:"));
+    step_row_cmd.append(&entry_cmd);
+    step_row_cmd.append(&caption_label("GATE:"));
+    step_row_cmd.append(&combo_gate);
+
+    let step_row_target = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    step_row_target.append(&caption_label("WAIT:"));
+    step_row_target.append(&entry_target);
 
     let spin_dwell_ms = gtk4::SpinButton::with_range(0.0, 60_000.0, 25.0);
     spin_dwell_ms.set_value(50.0);
@@ -203,6 +207,7 @@ pub fn build_hil_panel() -> HilWidgets {
     let entry_fault_patterns = gtk4::Entry::builder()
         .text(defaults.fault_patterns.join(","))
         .hexpand(true)
+        .width_chars(16)
         .css_classes(vec!["data-mono".to_string()])
         .tooltip_text("Comma-separated case-insensitive fault keywords on RX lines")
         .build();
@@ -306,7 +311,8 @@ pub fn build_hil_panel() -> HilWidgets {
         .margin_end(10)
         .margin_bottom(10)
         .build();
-    inner_box.append(&step_row_top);
+    inner_box.append(&step_row_cmd);
+    inner_box.append(&step_row_target);
     inner_box.append(&step_row_bottom);
     inner_box.append(&list_scrolled);
     inner_box.append(&config_row_top);
@@ -321,7 +327,8 @@ pub fn build_hil_panel() -> HilWidgets {
 
     let revealer = gtk4::Revealer::builder()
         .reveal_child(false)
-        .transition_type(gtk4::RevealerTransitionType::SlideLeft)
+        .visible(false)
+        .transition_type(gtk4::RevealerTransitionType::None)
         .vexpand(true)
         .child(&container)
         .build();
@@ -677,7 +684,14 @@ fn build_config_from_widgets(state: &Rc<RefCell<AppState>>, hil: &HilWidgets) ->
 pub fn setup_hil_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
     let revealer = widgets.hil.revealer.clone();
     widgets.hil.btn_toggle.connect_toggled(move |btn| {
-        revealer.set_reveal_child(btn.is_active());
+        let active = btn.is_active();
+        revealer.set_visible(active);
+        revealer.set_reveal_child(active);
+        if active {
+            btn.add_css_class("suggested-action");
+        } else {
+            btn.remove_css_class("suggested-action");
+        }
     });
 
     // Gate mode switches placeholder & target entry sensitivity

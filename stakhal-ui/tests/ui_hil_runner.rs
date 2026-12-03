@@ -111,9 +111,11 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
     let (state, widgets) = make_test_app_and_state();
     setup_hil_handlers(&state, &widgets);
 
-    // 1. Toggle expander reveals the Endurance panel.
+    // 1. Toggle button reveals the Endurance right-side drawer without reserving space when closed.
+    assert!(!widgets.hil.revealer.is_visible());
     assert!(!widgets.hil.revealer.reveals_child());
     widgets.hil.btn_toggle.set_active(true);
+    assert!(widgets.hil.revealer.is_visible());
     assert!(widgets.hil.revealer.reveals_child());
     assert_eq!(widgets.hil.lbl_status.text(), "IDLE");
 
@@ -181,4 +183,53 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
         .text()
         .contains("FAULT HALTED SYSTEM"));
     assert_sent_cmd(&rx_cmd, "STOP\r\n");
+
+    // 6. Verify window geometry: collapsed drawer reserves 0px, expanded shares row cleanly.
+    let panel2 = build_serial_monitor_panel();
+    let probe_win = adw::Window::builder()
+        .default_width(1280)
+        .default_height(720)
+        .content(&panel2.serial_panel_box)
+        .build();
+    let rev2 = panel2.hil.revealer.clone();
+    panel2.hil.btn_toggle.connect_toggled(move |btn| {
+        let active = btn.is_active();
+        rev2.set_visible(active);
+        rev2.set_reveal_child(active);
+    });
+    probe_win.present();
+
+    let ctx = gtk4::glib::MainContext::default();
+    for _ in 0..6 {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        while ctx.iteration(false) {}
+    }
+
+    let collapsed_log_w = panel2.serial_scrolled.width();
+    assert!(
+        collapsed_log_w >= 1100,
+        "Collapsed Serial Monitor log should span nearly full window width, got {}",
+        collapsed_log_w
+    );
+
+    panel2.hil.btn_toggle.set_active(true);
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        while ctx.iteration(false) {}
+    }
+
+    let expanded_sidebar_w = panel2.hil.container.width();
+    let expanded_log_w = panel2.serial_scrolled.width();
+    assert!(
+        expanded_sidebar_w >= 380,
+        "Expanded Endurance sidebar width should be >= 380px, got {}",
+        expanded_sidebar_w
+    );
+    assert!(
+        expanded_log_w < collapsed_log_w - 300,
+        "Expanded Serial Monitor log ({}) should share row with right sidebar ({})",
+        expanded_log_w,
+        collapsed_log_w
+    );
+    probe_win.close();
 }
