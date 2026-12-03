@@ -493,8 +493,8 @@ window, dialog {{
 .title-3,
 .title-4 {{
     background-image: linear-gradient(90deg, alpha(@sky, 0.65), alpha(@sky, 0));
-    border-left: 3px solid @gold;
-    padding: 4px 10px;
+    box-shadow: inset 3px 0 0 @gold;
+    padding: 4px 10px 4px 13px;
     border-radius: 4px;
     color: @text_primary;
 }}
