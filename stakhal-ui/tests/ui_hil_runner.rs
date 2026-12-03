@@ -272,4 +272,207 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
         panel2.serial_scrolled.width()
     );
     probe_win.close();
+
+    if let Ok(out_path) = std::env::var("STAKHAL_HIL_PREVIEW_OUT") {
+        render_hil_running_preview(&out_path);
+    }
+}
+
+fn render_hil_running_preview(out_path: &str) {
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(&stakhal_ui::build_css(
+        &stakhal_ui::ui::tokens::Palette::DEFAULT,
+    ));
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+
+    let (st_prev, wg_prev) = make_test_app_and_state();
+    // Re-wrap with real serial_panel_box from build_serial_monitor_panel so full layout renders cleanly.
+    let panel = build_serial_monitor_panel();
+    let widgets_full = Rc::new(AppWidgets {
+        window: wg_prev.window.clone(),
+        stack: wg_prev.stack.clone(),
+        toast_overlay: wg_prev.toast_overlay.clone(),
+        lbl_discovered_dir: wg_prev.lbl_discovered_dir.clone(),
+        lbl_ioc_path: wg_prev.lbl_ioc_path.clone(),
+        lbl_main_c_path: wg_prev.lbl_main_c_path.clone(),
+        btn_load: wg_prev.btn_load.clone(),
+        btn_build: wg_prev.btn_build.clone(),
+        btn_build_flash: wg_prev.btn_build_flash.clone(),
+        btn_enable_traceability: wg_prev.btn_enable_traceability.clone(),
+        btn_call_graph: wg_prev.btn_call_graph.clone(),
+        btn_nucleo_pinout: wg_prev.btn_nucleo_pinout.clone(),
+        lbl_project_name: wg_prev.lbl_project_name.clone(),
+        lbl_mcu_family: wg_prev.lbl_mcu_family.clone(),
+        lbl_mcu_name: wg_prev.lbl_mcu_name.clone(),
+        lbl_build_traceability: wg_prev.lbl_build_traceability.clone(),
+        area_traceability_verify: wg_prev.area_traceability_verify.clone(),
+        lbl_periph_header: wg_prev.lbl_periph_header.clone(),
+        lbl_region_header: wg_prev.lbl_region_header.clone(),
+        list_peripherals: wg_prev.list_peripherals.clone(),
+        list_user_regions: wg_prev.list_user_regions.clone(),
+        build_log_view: wg_prev.build_log_view.clone(),
+        lbl_build_status: wg_prev.lbl_build_status.clone(),
+        area_flash_verify: wg_prev.area_flash_verify.clone(),
+        btn_clear_log: wg_prev.btn_clear_log.clone(),
+        diagram_drawing_area: wg_prev.diagram_drawing_area.clone(),
+        btn_fit_to_view: wg_prev.btn_fit_to_view.clone(),
+        diagram_scrolled: wg_prev.diagram_scrolled.clone(),
+        combo_state_machine: wg_prev.combo_state_machine.clone(),
+        lbl_selected_info: wg_prev.lbl_selected_info.clone(),
+        pinout_drawing_area: wg_prev.pinout_drawing_area.clone(),
+        _pinout_scrolled: wg_prev._pinout_scrolled.clone(),
+        combo_pinout_module: wg_prev.combo_pinout_module.clone(),
+        btn_serial_monitor: wg_prev.btn_serial_monitor.clone(),
+        combo_port: panel.combo_port.clone(),
+        btn_refresh_ports: panel.btn_refresh_ports.clone(),
+        combo_baud: panel.combo_baud.clone(),
+        btn_connect_serial: panel.btn_connect.clone(),
+        lbl_serial_status: panel.lbl_serial_status.clone(),
+        btn_clear_serial: panel.btn_clear_log.clone(),
+        serial_log_view: panel.serial_log_view.clone(),
+        serial_scrolled: panel.serial_scrolled.clone(),
+        entry_command: panel.entry_command.clone(),
+        btn_send_command: panel.btn_send.clone(),
+        box_quick_commands: panel.box_quick_commands.clone(),
+        hil: panel.hil.clone(),
+    });
+    setup_hil_handlers(&st_prev, &widgets_full);
+
+    // Populate connected serial bar, quick commands, and realistic serial log output
+    widgets_full
+        .combo_port
+        .set_model(Some(&gtk4::StringList::new(&["/dev/ttyACM0"])));
+    widgets_full.btn_connect_serial.set_label("Disconnect");
+    widgets_full
+        .btn_connect_serial
+        .remove_css_class("suggested-action");
+    widgets_full
+        .btn_connect_serial
+        .add_css_class("destructive-action");
+    stakhal_ui::update_build_status(
+        &widgets_full.lbl_serial_status,
+        "CONNECTED",
+        stakhal_ui::StatusKind::Ready,
+    );
+    let lbl_q = gtk4::Label::builder()
+        .label("QUICK:")
+        .css_classes(vec![
+            "caption".to_string(),
+            "dim-label".to_string(),
+            "data-mono".to_string(),
+        ])
+        .build();
+    widgets_full.box_quick_commands.append(&lbl_q);
+    for cmd in ["CAL", "GO", "RET", "POS", "STOP"] {
+        let b = gtk4::Button::builder()
+            .label(cmd)
+            .css_classes(vec![
+                "stakhal-btn".to_string(),
+                "flat".to_string(),
+                "caption".to_string(),
+            ])
+            .build();
+        widgets_full.box_quick_commands.append(&b);
+    }
+
+    widgets_full.serial_log_view.buffer().set_text(
+        "[SERIAL] Connected to /dev/ttyACM0 at 115200 baud (8N1).\n\
+         [HIL] Started endurance soak test: 25 iterations x 3 steps\n\
+         [HIL I1:S1] > CAL\n\
+         STATE -> CAL (zeroed OK)\n\
+         [HIL I1:S2] > GO\n\
+         STATE -> RUN\n\
+         [HIL I1:S3] > RET\n\
+         STATE -> IDLE\n\
+         [HIL I2:S1] > CAL\n\
+         STATE -> CAL (zeroed OK)\n\
+         [HIL I2:S2] > GO\n\
+         STATE -> RUN\n",
+    );
+
+    // Populate 3 sequence steps & start an active running test via mock TX
+    let (tx_cmd, _rx_cmd) = channel::<SerialTxCommand>();
+    {
+        let st = st_prev.borrow();
+        let mut ser = st.serial.borrow_mut();
+        ser.is_serial_connected = true;
+        ser.serial_session = Some(ActiveSerialSession {
+            port_name: "/dev/ttyACM0".to_string(),
+            baud_rate: 115200,
+            tx_cmd,
+        });
+        ser.hil_draft_steps = vec![
+            stakhal_ui::toolchain::hil_runner::HilStep::new(
+                "CAL",
+                stakhal_ui::toolchain::hil_runner::StepGate::WaitForState {
+                    state: "CAL".to_string(),
+                    dwell_ms: 0,
+                },
+                2000,
+            ),
+            stakhal_ui::toolchain::hil_runner::HilStep::new(
+                "GO",
+                stakhal_ui::toolchain::hil_runner::StepGate::WaitForState {
+                    state: "RUN".to_string(),
+                    dwell_ms: 50,
+                },
+                3000,
+            ),
+            stakhal_ui::toolchain::hil_runner::HilStep::new(
+                "RET",
+                stakhal_ui::toolchain::hil_runner::StepGate::FixedDelayMs(100),
+                1000,
+            ),
+        ];
+    }
+    stakhal_ui::ui::serial_monitor::rebuild_hil_steps_list(&st_prev, &widgets_full);
+    widgets_full.hil.spin_iterations.set_value(25.0);
+    widgets_full.hil.btn_toggle.set_active(true);
+    widgets_full.hil.btn_run.emit_clicked();
+
+    // Advance several steps so progress bar + metrics show live active mid-run progress
+    feed_hil_event(
+        HilEvent::MatchedState("CAL".to_string()),
+        &st_prev,
+        &widgets_full,
+    );
+    feed_hil_event(
+        HilEvent::MatchedState("RUN".to_string()),
+        &st_prev,
+        &widgets_full,
+    );
+
+    let win = adw::Window::builder()
+        .title("StakHAL v0.4.1")
+        .default_width(1280)
+        .default_height(820)
+        .content(&panel.serial_panel_box)
+        .build();
+    win.present();
+
+    let ctx = gtk4::glib::MainContext::default();
+    for _ in 0..25 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        while ctx.iteration(false) {}
+    }
+
+    let paintable = gtk4::WidgetPaintable::new(Some(&win));
+    let snapshot = gtk4::Snapshot::new();
+    paintable.snapshot(&snapshot, 1280.0, 820.0);
+    if let Some(node) = snapshot.to_node() {
+        let renderer = gtk4::gsk::CairoRenderer::new();
+        if renderer.realize(None).is_ok() {
+            let texture = renderer.render_texture(&node, None);
+            texture.save_to_png(out_path).unwrap();
+            renderer.unrealize();
+        }
+    }
+    win.close();
 }

@@ -80,6 +80,11 @@ fn ensure_hil_estop_css() {
                  } \
                  button.hil-big-estop:active { \
                    background-color: rgba(229, 72, 77, 0.62); \
+                 } \
+                 button.hil-big-estop label.estop-headline { \
+                   font-size: 24px; \
+                   font-weight: 700; \
+                   letter-spacing: 2px; \
                  }",
             );
             gtk4::style_context_add_provider_for_display(
@@ -359,8 +364,9 @@ pub fn build_hil_panel() -> HilWidgets {
 
     let lbl_metrics = gtk4::Label::builder()
         .label("Iter 0/100 · Step 0/0 · 0.0 s")
+        .hexpand(true)
         .halign(gtk4::Align::Start)
-        .wrap(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(vec!["caption".to_string(), "data-mono".to_string()])
         .build();
 
@@ -377,7 +383,7 @@ pub fn build_hil_panel() -> HilWidgets {
 
     let lbl_big_estop_title = gtk4::Label::builder()
         .label("EMERGENCY STOP")
-        .css_classes(vec!["title-1".to_string()])
+        .css_classes(vec!["estop-headline".to_string()])
         .build();
     let lbl_big_estop_sub = gtk4::Label::builder()
         .label("Click anywhere on Serial Monitor to halt test & send 'STOP'")
