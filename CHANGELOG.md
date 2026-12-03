@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-04
+
+### Added
+- Hardware-in-the-Loop (HIL) Endurance Soak Test Runner (`stakhal-ui/src/toolchain/hil_runner.rs`) supporting repeatable multi-iteration command sequences gated on firmware FSM state transitions (`WaitForState`), serial output matches (`WaitForMatch`), or fixed delays (`FixedDelayMs`) with optional dwell windows.
+- Continuous fault detection during active endurance runs: RX fault keyword matching, fault state detection, unexpected boot banner reset guard, per-step timeouts, and serial disconnect handling, automatically halting execution and transmitting the configured emergency stop command (`STOP`).
+- Collapsible right-hand Endurance drawer in Serial Monitor aligned with the serial console layout, featuring sequence builder/reordering, per-step `min/avg/max` timing telemetry, clipboard summary reports, and a full-console `EMERGENCY STOP` overlay while active.
+- Table-driven enum state machine discovery and command table initializer parsing in `stakhal-core`.
+- Light Stage UI skin (`Palette` tokens, staggered per-element color-morph transition, header shimmer strip, diagram node ribbons, and hover easing).
+
+### Fixed
+- Deterministic declaration-order tie-breaking for state machine lane layouts (`f48ee82`).
+
 ## [0.4.1] - 2026-11-08
 
 ### Added
