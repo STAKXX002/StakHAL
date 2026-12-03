@@ -172,12 +172,26 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
         .margin_top(6)
         .build();
 
+    let serial_overlay = gtk4::Overlay::new();
+    serial_overlay.set_hexpand(true);
+    serial_overlay.set_vexpand(true);
+    serial_overlay.set_child(Some(&serial_scrolled));
+    serial_overlay.add_overlay(&hil.btn_big_estop);
+
+    let action_sg = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Vertical);
+    action_sg.add_widget(&input_box);
+    action_sg.add_widget(&hil.controls_row);
+
+    let footer_sg = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Vertical);
+    footer_sg.add_widget(&box_quick_commands);
+    footer_sg.add_widget(&hil.footer_row);
+
     let console_col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .hexpand(true)
         .vexpand(true)
         .build();
-    console_col.append(&serial_scrolled);
+    console_col.append(&serial_overlay);
     console_col.append(&input_box);
     console_col.append(&box_quick_commands);
 

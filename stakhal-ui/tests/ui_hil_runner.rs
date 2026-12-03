@@ -159,6 +159,7 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
         HilStatus::Running
     );
     assert_eq!(widgets.hil.lbl_status.text(), "RUNNING");
+    assert!(widgets.hil.btn_big_estop.is_visible());
     assert_sent_cmd(&rx_cmd, "CAL\r\n");
 
     // 4. Advance step 0 via MatchedState("CAL") -> dispatches "GO\r\n".
@@ -182,6 +183,24 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
         .lbl_result_banner
         .text()
         .contains("FAULT HALTED SYSTEM"));
+    assert!(!widgets.hil.btn_big_estop.is_visible());
+    assert_sent_cmd(&rx_cmd, "STOP\r\n");
+
+    // 5b. Start another run and verify clicking the big Serial Monitor E-Stop overlay halts immediately.
+    widgets.hil.btn_run.emit_clicked();
+    assert_eq!(
+        state.borrow().serial.borrow().hil_runner.status(),
+        HilStatus::Running
+    );
+    assert!(widgets.hil.btn_big_estop.is_visible());
+    assert_sent_cmd(&rx_cmd, "CAL\r\n");
+
+    widgets.hil.btn_big_estop.emit_clicked();
+    assert_eq!(
+        state.borrow().serial.borrow().hil_runner.status(),
+        HilStatus::Stopped
+    );
+    assert!(!widgets.hil.btn_big_estop.is_visible());
     assert_sent_cmd(&rx_cmd, "STOP\r\n");
 
     // 6. Verify window geometry: collapsed drawer reserves 0px, expanded shares row cleanly.
@@ -221,8 +240,8 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
     let expanded_sidebar_w = panel2.hil.container.width();
     let expanded_log_w = panel2.serial_scrolled.width();
     assert!(
-        (360..=430).contains(&expanded_sidebar_w),
-        "Expanded Endurance sidebar width should stay compact (360..=430px), got {}",
+        (470..=550).contains(&expanded_sidebar_w),
+        "Expanded Endurance sidebar width should match comfortable ~500px default (470..=550px), got {}",
         expanded_sidebar_w
     );
     assert!(

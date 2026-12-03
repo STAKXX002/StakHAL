@@ -31,10 +31,14 @@ pub struct HilWidgets {
     pub btn_run: gtk4::Button,
     pub btn_pause: gtk4::Button,
     pub btn_stop: gtk4::Button,
+    pub btn_big_estop: gtk4::Button,
     pub btn_copy_report: gtk4::Button,
+    pub controls_row: gtk4::Box,
+    pub footer_row: gtk4::Box,
     pub progress_bar: gtk4::ProgressBar,
     pub lbl_metrics: gtk4::Label,
     pub lbl_result_banner: gtk4::Label,
+    pub lbl_big_estop_sub: gtk4::Label,
 }
 
 impl Default for HilWidgets {
@@ -55,12 +59,52 @@ fn caption_label(text: &str) -> gtk4::Label {
         .build()
 }
 
+static HIL_ESTOP_CSS_ONCE: std::sync::Once = std::sync::Once::new();
+
+fn ensure_hil_estop_css() {
+    if let Some(display) = gtk4::gdk::Display::default() {
+        HIL_ESTOP_CSS_ONCE.call_once(|| {
+            let provider = gtk4::CssProvider::new();
+            provider.load_from_string(
+                "button.hil-big-estop { \
+                   background-color: rgba(229, 72, 77, 0.24); \
+                   border: 2px solid #E5484D; \
+                   border-radius: 0px; \
+                   color: #FFFFFF; \
+                   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.90); \
+                   transition: background-color 120ms cubic-bezier(0.0, 0.0, 0.2, 1.0); \
+                 } \
+                 button.hil-big-estop:hover { \
+                   background-color: rgba(229, 72, 77, 0.40); \
+                   border-color: #FF6B6E; \
+                 } \
+                 button.hil-big-estop:active { \
+                   background-color: rgba(229, 72, 77, 0.62); \
+                 }",
+            );
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        });
+    }
+}
+
 pub fn build_hil_panel() -> HilWidgets {
+    ensure_hil_estop_css();
+
     let container = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(10)
-        .width_request(376)
+        .spacing(0)
+        .width_request(500)
         .hexpand(false)
+        .vexpand(true)
+        .build();
+
+    let hil_card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(10)
         .vexpand(true)
         .css_classes(vec!["card".to_string()])
         .build();
@@ -331,6 +375,37 @@ pub fn build_hil_panel() -> HilWidgets {
         ])
         .build();
 
+    let lbl_big_estop_title = gtk4::Label::builder()
+        .label("EMERGENCY STOP")
+        .css_classes(vec!["title-1".to_string()])
+        .build();
+    let lbl_big_estop_sub = gtk4::Label::builder()
+        .label("Click anywhere on Serial Monitor to halt test & send 'STOP'")
+        .css_classes(vec!["caption".to_string(), "data-mono".to_string()])
+        .wrap(true)
+        .justify(gtk4::Justification::Center)
+        .build();
+    let big_estop_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .build();
+    big_estop_box.append(&lbl_big_estop_title);
+    big_estop_box.append(&lbl_big_estop_sub);
+
+    let btn_big_estop = gtk4::Button::builder()
+        .visible(false)
+        .hexpand(true)
+        .vexpand(true)
+        .child(&big_estop_box)
+        .tooltip_text(
+            "Click anywhere on the Serial Monitor to immediately halt the test and send E-Stop",
+        )
+        .css_classes(vec!["hil-big-estop".to_string()])
+        .build();
+    btn_big_estop.set_cursor_from_name(Some("pointer"));
+
     let inner_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(10)
@@ -344,15 +419,32 @@ pub fn build_hil_panel() -> HilWidgets {
     inner_box.append(&list_scrolled);
     inner_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
     inner_box.append(&config_grid);
-    inner_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-    inner_box.append(&controls_row);
     inner_box.append(&progress_bar);
-    inner_box.append(&lbl_metrics);
     inner_box.append(&lbl_result_banner);
 
-    container.append(&header_bar);
-    container.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-    container.append(&inner_box);
+    hil_card.append(&header_bar);
+    hil_card.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+    hil_card.append(&inner_box);
+
+    // Match Serial Monitor bottom rows: action row (same level as Send) + footer row (same level as QUICK)
+    let action_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .margin_top(8)
+        .build();
+    controls_row.set_hexpand(true);
+    action_row.append(&controls_row);
+
+    let footer_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .margin_top(6)
+        .build();
+    lbl_metrics.set_valign(gtk4::Align::Center);
+    footer_row.append(&lbl_metrics);
+
+    container.append(&hil_card);
+    container.append(&action_row);
+    container.append(&footer_row);
 
     let transition_ms = crate::ui::tokens::motion::effective_duration_ms(
         crate::ui::tokens::motion::DURATION_MEDIUM_MS,
@@ -386,10 +478,14 @@ pub fn build_hil_panel() -> HilWidgets {
         btn_run,
         btn_pause,
         btn_stop,
+        btn_big_estop,
         btn_copy_report,
+        controls_row: action_row,
+        footer_row,
         progress_bar,
         lbl_metrics,
         lbl_result_banner,
+        lbl_big_estop_sub,
     }
 }
 
@@ -479,6 +575,23 @@ pub fn refresh_hil_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
         .set_label(if is_paused { "Resume" } else { "Run" });
     hil.btn_pause.set_sensitive(is_running);
     hil.btn_stop.set_sensitive(is_active);
+    hil.btn_big_estop.set_visible(is_active);
+    if is_active {
+        let stop_cmd = hil.entry_estop_cmd.text();
+        let stop_label = if stop_cmd.trim().is_empty() {
+            "halt"
+        } else {
+            stop_cmd.trim()
+        };
+        hil.lbl_big_estop_sub.set_text(&format!(
+            "Click anywhere on Serial Monitor to halt & send '{}'  ·  Iter {}/{} Step {}/{}",
+            stop_label,
+            snap.current_iteration,
+            snap.total_iterations,
+            snap.current_step_index + 1,
+            snap.total_steps
+        ));
+    }
 
     // Freeze sequence editor controls while a test is actively running or paused.
     hil.btn_add_step.set_sensitive(!is_active);
@@ -844,16 +957,13 @@ pub fn setup_hil_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets
     let st_stop = Rc::clone(state);
     let wg_stop = Rc::clone(widgets);
     widgets.hil.btn_stop.connect_clicked(move |_| {
-        let now = std::time::Instant::now();
-        let actions = st_stop
-            .borrow()
-            .serial
-            .borrow_mut()
-            .hil_runner
-            .stop(now, true);
-        execute_hil_actions(actions, &st_stop, &wg_stop);
-        rebuild_hil_steps_list(&st_stop, &wg_stop);
-        refresh_hil_ui(&st_stop, &wg_stop);
+        trigger_manual_estop(&st_stop, &wg_stop);
+    });
+
+    let st_big_stop = Rc::clone(state);
+    let wg_big_stop = Rc::clone(widgets);
+    widgets.hil.btn_big_estop.connect_clicked(move |_| {
+        trigger_manual_estop(&st_big_stop, &wg_big_stop);
     });
 
     let st_copy = Rc::clone(state);
@@ -871,6 +981,19 @@ pub fn setup_hil_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets
             .add_toast(adw::Toast::new("HIL endurance report copied to clipboard"));
     });
 
+    rebuild_hil_steps_list(state, widgets);
+    refresh_hil_ui(state, widgets);
+}
+
+fn trigger_manual_estop(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let now = std::time::Instant::now();
+    let actions = state
+        .borrow()
+        .serial
+        .borrow_mut()
+        .hil_runner
+        .stop(now, true);
+    execute_hil_actions(actions, state, widgets);
     rebuild_hil_steps_list(state, widgets);
     refresh_hil_ui(state, widgets);
 }
