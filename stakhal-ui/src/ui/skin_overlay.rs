@@ -1,18 +1,18 @@
-//! Secret Stage skin unlock color-morph and header shimmer effects.
+//! Secret Stage skin unlock directional element color-wipe and header shimmer effects.
 //!
-//! Transitions UI widgets and Cairo canvases smoothly from `Palette::DEFAULT` to
-//! `Palette::STAGE` when the secret unlock triggers:
-//! - Element color morph: temporarily attaches a user-priority GTK4 CSS transition
-//!   provider (`0ms -> 35ms -> 65ms` tier cascade across window/header, cards/titles,
-//!   and buttons/rows over `~300ms`, zero screenshot capture and zero opacity hiding),
-//!   paired with per-frame `Palette::lerp` redraws for Cairo canvases over
-//!   `MORPH_DURATION_MS` (280 ms, `ease_out_cubic`), plus a one-shot button shine.
+//! Transitions UI widgets and Cairo canvases from `Palette::DEFAULT` to `Palette::STAGE`
+//! with an individual directional left-to-right color wipe across each widget:
+//! - Per-element color wipe: assigns each visible card, row, button, heading, input, and
+//!   header into top-to-bottom stagger buckets (`stage-wipe-0` .. `stage-wipe-5`) and sweeps
+//!   a sharp `108deg` gradient with an azure/gold leading ribbon across every element's own
+//!   surface over `MORPH_DURATION_MS` (400 ms), paired with smooth `Palette::lerp` redraws
+//!   for Cairo canvases and the one-shot button shine.
 //! - Header shimmer: a thin strip along the header bottom edge (`height_request <= 3`,
 //!   `Align::Start` positioned at the bottom edge) sweeping a gold highlight every 8 seconds
 //!   at alpha `<= 0.25`, stopping its tick callback when inactive or hidden and resuming
 //!   on activation.
 //!
-//! All effects collapse immediately (instant swap, no transition provider, no shimmer)
+//! All effects collapse immediately (instant swap, no wipe provider, no shimmer)
 //! when reduced motion is active via `tokens::motion::is_animations_enabled()`.
 
 use std::cell::{Cell, RefCell};
@@ -27,7 +27,8 @@ use libadwaita as adw;
 
 use super::tokens;
 
-pub const MORPH_DURATION_MS: f64 = 300.0;
+pub const MORPH_DURATION_MS: f64 = 400.0;
+pub const WAVE_BUCKET_COUNT: usize = 6;
 pub const SHINE_DURATION_MS: u64 = 700;
 const MORPH_FRAME_INTERVAL: Duration = Duration::from_millis(15);
 
@@ -49,12 +50,22 @@ pub fn morph_progress(elapsed_ms: f64) -> f64 {
     tokens::motion::ease_out_cubic(linear).clamp(0.0, 1.0)
 }
 
+fn ease_in_out_quad(t: f64) -> f64 {
+    let tc = t.clamp(0.0, 1.0);
+    if tc < 0.5 {
+        2.0 * tc * tc
+    } else {
+        let u = -2.0 * tc + 2.0;
+        1.0 - (u * u) * 0.5
+    }
+}
+
 fn morph_tier_progress(linear_t: f64, delay_frac: f64, span_frac: f64) -> f64 {
     if !linear_t.is_finite() || linear_t <= delay_frac || span_frac <= 0.0 {
         return 0.0;
     }
     let u = ((linear_t - delay_frac) / span_frac).clamp(0.0, 1.0);
-    tokens::motion::ease_out_cubic(u).clamp(0.0, 1.0)
+    ease_in_out_quad(u).clamp(0.0, 1.0)
 }
 
 fn lerp_rgb(a: (f64, f64, f64), b: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
@@ -80,134 +91,318 @@ fn rgba_css(rgb: (f64, f64, f64), alpha: f64) -> String {
     format!("rgba({r}, {g}, {b}, {:.3})", alpha.clamp(0.0, 1.0))
 }
 
-/// Generate a compact user-priority CSS color snapshot for linear morph progress `t in [0.0, 1.0]`.
-///
-/// Sweeps elements in three overlapping tiers without reparsing the main stylesheet or hiding
-/// widgets: window & headerbar (`0.00..=0.78`), cards & titles (`0.10..=0.90`), and interactive
-/// controls & rows (`0.18..=1.00`).
+fn wipe_bucket_progress(linear_t: f64, bucket: usize) -> f64 {
+    let delay_frac = (bucket.min(WAVE_BUCKET_COUNT - 1) as f64) * 0.075;
+    morph_tier_progress(linear_t, delay_frac, 0.60)
+}
+
+fn eval_wipe_knots(x: f64, knots: &[(f64, (f64, f64, f64)); 4]) -> (f64, f64, f64) {
+    if x <= knots[0].0 {
+        return knots[0].1;
+    }
+    for win in knots.windows(2) {
+        let (x0, c0) = win[0];
+        let (x1, c1) = win[1];
+        if x <= x1 {
+            let span = (x1 - x0).max(1e-6);
+            return lerp_rgb(c0, c1, ((x - x0) / span).clamp(0.0, 1.0));
+        }
+    }
+    knots[3].1
+}
+
+/// Build a valid, strictly monotonic CSS `linear-gradient(...)` representing a left-to-right
+/// color wipe across an individual widget at eased element progress `p in [0.0, 1.0]`.
+pub fn build_wipe_gradient_css(
+    angle_deg: i32,
+    p: f64,
+    from_rgb: (f64, f64, f64),
+    to_rgb: (f64, f64, f64),
+    aura_rgb: (f64, f64, f64),
+    glint_rgb: (f64, f64, f64),
+) -> String {
+    let pc = if p.is_finite() {
+        p.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if pc <= 0.0 {
+        let hex = rgb_hex(from_rgb);
+        return format!("linear-gradient({angle_deg}deg, {hex} 0%, {hex} 100%)");
+    }
+    if pc >= 1.0 {
+        let hex = rgb_hex(to_rgb);
+        return format!("linear-gradient({angle_deg}deg, {hex} 0%, {hex} 100%)");
+    }
+
+    let edge = -0.14 + 1.28 * pc;
+    let trail_col = lerp_rgb(to_rgb, aura_rgb, 0.72);
+    let knots = [
+        (edge - 0.11, to_rgb),
+        (edge - 0.03, trail_col),
+        (edge, glint_rgb),
+        (edge + 0.06, from_rgb),
+    ];
+
+    let mut stops: Vec<(f64, (f64, f64, f64))> = Vec::with_capacity(6);
+    stops.push((0.0, eval_wipe_knots(0.0, &knots)));
+    for &(kx, kcol) in &knots {
+        if kx > 0.0005 && kx < 0.9995 {
+            if let Some(&(prev_x, _)) = stops.last() {
+                if kx - prev_x > 0.0005 {
+                    stops.push((kx, kcol));
+                }
+            }
+        }
+    }
+    stops.push((1.0, eval_wipe_knots(1.0, &knots)));
+
+    let mut out = format!("linear-gradient({angle_deg}deg");
+    for (pos, col) in stops {
+        out.push_str(&format!(", {} {:.2}%", rgb_hex(col), pos * 100.0));
+    }
+    out.push(')');
+    out
+}
+
+/// Map a normalized vertical widget position `y_frac in [0.0, 1.0]` to a wave bucket `0..6`.
+pub fn wave_bucket_for_y(y_frac: f64) -> usize {
+    if !y_frac.is_finite() || y_frac <= 0.0 {
+        return 0;
+    }
+    let idx = (y_frac.clamp(0.0, 1.0) * (WAVE_BUCKET_COUNT - 1) as f64).round() as usize;
+    idx.min(WAVE_BUCKET_COUNT - 1)
+}
+
+fn wipe_bucket_class(bucket: usize) -> &'static str {
+    match bucket.min(WAVE_BUCKET_COUNT - 1) {
+        0 => "stage-wipe-0",
+        1 => "stage-wipe-1",
+        2 => "stage-wipe-2",
+        3 => "stage-wipe-3",
+        4 => "stage-wipe-4",
+        _ => "stage-wipe-5",
+    }
+}
+
+fn collect_wipe_targets_recursive(
+    root: &gtk4::Widget,
+    window: &adw::ApplicationWindow,
+    win_h: f64,
+    out: &mut Vec<(gtk4::Widget, usize)>,
+) {
+    if !root.is_visible() || !root.is_mapped() {
+        return;
+    }
+
+    let is_target = root.is::<adw::HeaderBar>()
+        || root.is::<gtk4::HeaderBar>()
+        || root.is::<gtk4::ListBoxRow>()
+        || root.is::<gtk4::Button>()
+        || root.is::<gtk4::Entry>()
+        || root.is::<gtk4::DropDown>()
+        || root.is::<gtk4::Frame>()
+        || root.has_css_class("card")
+        || root.has_css_class("boxed-list")
+        || root.has_css_class("title-3")
+        || root.has_css_class("title-4");
+
+    if is_target {
+        let y_frac = root
+            .compute_bounds(window)
+            .map(|b| (b.y() as f64 / win_h).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
+        out.push((root.clone(), wave_bucket_for_y(y_frac)));
+    }
+
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        collect_wipe_targets_recursive(&c, window, win_h, out);
+        child = c.next_sibling();
+    }
+}
+
+/// Generate user-priority CSS rules driving an individual diagonal color wipe across `window`,
+/// `headerbar`, and each staggered `stage-wipe-0..5` widget bucket at `linear_t in [0.0, 1.0]`.
 pub fn morph_frame_css(from: &tokens::Palette, to: &tokens::Palette, linear_t: f64) -> String {
     let tc = if linear_t.is_finite() {
         linear_t.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let t_frame = morph_tier_progress(tc, 0.0, 0.78);
-    let t_cards = morph_tier_progress(tc, 0.10, 0.80);
-    let t_ctrl = morph_tier_progress(tc, 0.18, 0.82);
+    let t_win = morph_tier_progress(tc, 0.0, 0.72);
+    let t_hdr = morph_tier_progress(tc, 0.0, 0.68);
 
-    // Tier 1: Window vertical gradient & headerbar
-    let win_bg = rgb_hex(lerp_rgb(from.bg_void.rgb(), to.bg_void.rgb(), t_frame));
-    let win_top = rgb_hex(lerp_rgb(from.bg_void.rgb(), to.bg_panel.rgb(), t_frame));
+    let azure = to.azure.rgb();
+    let gold_light = to.gold_light.rgb();
+    let glint_bright = lerp_rgb(gold_light, (1.0, 1.0, 1.0), 0.35);
+
     let stage_bottom = lerp_rgb(to.bg_void.rgb(), to.azure.rgb(), 0.28);
-    let win_bot = rgb_hex(lerp_rgb(from.bg_void.rgb(), stage_bottom, t_frame));
+    let stage_win_mid = lerp_rgb(to.bg_panel.rgb(), stage_bottom, 0.55);
+    let win_wipe = build_wipe_gradient_css(
+        132,
+        t_win,
+        from.bg_void.rgb(),
+        stage_win_mid,
+        azure,
+        gold_light,
+    );
+    let win_bg = rgb_hex(lerp_rgb(from.bg_void.rgb(), to.bg_void.rgb(), t_win));
     let win_fg = rgb_hex(lerp_rgb(
         from.text_primary.rgb(),
         to.text_primary.rgb(),
-        t_frame,
+        t_win,
     ));
-    let hdr_bg = rgb_hex(lerp_rgb(from.header.rgb(), to.header.rgb(), t_frame));
-    let hdr_fg = rgb_hex(lerp_rgb(from.header_fg.rgb(), to.header_fg.rgb(), t_frame));
-    let hdr_border = rgb_hex(lerp_rgb(from.border_hair.rgb(), to.gold.rgb(), t_frame));
 
-    // Tier 2: Cards, frames, and section titles
-    let card_bg = rgb_hex(lerp_rgb(from.bg_panel.rgb(), to.bg_panel.rgb(), t_cards));
-    let card_border = rgb_hex(lerp_rgb(from.border_hair.rgb(), to.sky.rgb(), t_cards));
-    let card_top_glow = rgba_css(to.azure.rgb(), t_cards);
-    let card_shadow_sm = rgba_css(to.text_primary.rgb(), 0.08 * t_cards);
-    let card_shadow_lg = rgba_css(to.azure.rgb(), 0.18 * t_cards);
-    let title_fg = rgb_hex(lerp_rgb(
-        from.text_primary.rgb(),
-        to.text_primary.rgb(),
-        t_cards,
-    ));
-    let title_wash = rgba_css(to.sky.rgb(), 0.65 * t_cards);
-    let title_bar = rgba_css(to.gold.rgb(), t_cards);
+    let hdr_wipe = build_wipe_gradient_css(
+        108,
+        t_hdr,
+        from.header.rgb(),
+        to.header.rgb(),
+        azure,
+        gold_light,
+    );
+    let hdr_fg = rgb_hex(lerp_rgb(from.header_fg.rgb(), to.header_fg.rgb(), t_hdr));
+    let hdr_border = rgb_hex(lerp_rgb(from.border_hair.rgb(), to.gold.rgb(), t_hdr));
 
-    // Tier 3: Buttons, rows, labels, inputs
-    let ctrl_bg = rgb_hex(lerp_rgb(from.bg_panel.rgb(), to.bg_panel.rgb(), t_ctrl));
-    let ctrl_fg = rgb_hex(lerp_rgb(
-        from.text_primary.rgb(),
-        to.text_primary.rgb(),
-        t_ctrl,
-    ));
-    let ctrl_muted = rgb_hex(lerp_rgb(from.text_muted.rgb(), to.text_muted.rgb(), t_ctrl));
-    let ctrl_border = rgb_hex(lerp_rgb(
-        from.border_hair.rgb(),
-        to.border_hair.rgb(),
-        t_ctrl,
-    ));
-    let ctrl_sky_border = rgb_hex(lerp_rgb(from.border_hair.rgb(), to.sky.rgb(), t_ctrl));
-    let cta_bg = rgb_hex(lerp_rgb(from.accent.rgb(), to.accent.rgb(), t_ctrl));
-    let cta_fg = rgb_hex(lerp_rgb(from.bg_void.rgb(), to.bg_void.rgb(), t_ctrl));
-
-    format!(
+    let mut css = format!(
         r#"
 window, dialog {{
     background-color: {win_bg};
-    background-image: linear-gradient(180deg, {win_top} 0%, {win_bot} 100%);
+    background-image: {win_wipe};
     color: {win_fg};
 }}
 headerbar,
 headerbar > windowhandle,
 headerbar > windowhandle > box {{
-    background-color: {hdr_bg};
-    background-image: none;
+    background-color: transparent;
+    background-image: {hdr_wipe};
     color: {hdr_fg};
     border-bottom-color: {hdr_border};
 }}
 headerbar * {{
     color: {hdr_fg};
 }}
-.title-3,
-.title-4 {{
-    color: {title_fg};
-    background-image: linear-gradient(90deg, {title_wash}, rgba(160, 211, 234, 0));
-    box-shadow: inset 3px 0 0 {title_bar};
-}}
-.card,
-box.card,
-list.boxed-list,
-frame,
-scrolledwindow.card {{
-    background-color: {card_bg};
+"#
+    );
+
+    for bucket in 0..WAVE_BUCKET_COUNT {
+        let p = wipe_bucket_progress(tc, bucket);
+        let cls = wipe_bucket_class(bucket);
+        let text_p = morph_tier_progress(p, 0.18, 0.55);
+
+        let panel_wipe = build_wipe_gradient_css(
+            108,
+            p,
+            from.bg_panel.rgb(),
+            to.bg_panel.rgb(),
+            azure,
+            gold_light,
+        );
+        let cta_wipe = build_wipe_gradient_css(
+            108,
+            p,
+            from.accent.rgb(),
+            to.accent.rgb(),
+            azure,
+            glint_bright,
+        );
+        let title_wash_end = lerp_rgb(to.bg_void.rgb(), to.sky.rgb(), 0.45);
+        let title_wipe = build_wipe_gradient_css(
+            105,
+            p,
+            from.bg_void.rgb(),
+            title_wash_end,
+            azure,
+            gold_light,
+        );
+
+        let fg = rgb_hex(lerp_rgb(
+            from.text_primary.rgb(),
+            to.text_primary.rgb(),
+            text_p,
+        ));
+        let muted = rgb_hex(lerp_rgb(from.text_muted.rgb(), to.text_muted.rgb(), text_p));
+        let cta_fg = rgb_hex(lerp_rgb(from.bg_void.rgb(), to.bg_void.rgb(), text_p));
+        let card_border = rgb_hex(lerp_rgb(from.border_hair.rgb(), to.sky.rgb(), p));
+        let ctrl_border = rgb_hex(lerp_rgb(from.border_hair.rgb(), to.border_hair.rgb(), p));
+        let top_glow = rgba_css(azure, p);
+        let shadow_sm = rgba_css(to.text_primary.rgb(), 0.08 * p);
+        let shadow_lg = rgba_css(azure, 0.18 * p);
+        let title_bar = rgba_css(to.gold.rgb(), p);
+
+        css.push_str(&format!(
+            r#"
+.card.{cls},
+box.card.{cls},
+list.boxed-list.{cls},
+frame.{cls},
+scrolledwindow.card.{cls} {{
+    background-image: {panel_wipe};
+    background-color: transparent;
     border-color: {card_border};
-    box-shadow: inset 0 2px 0 {card_top_glow},
-                0 1px 2px {card_shadow_sm},
-                0 8px 20px {card_shadow_lg};
+    box-shadow: inset 0 2px 0 {top_glow},
+                0 1px 2px {shadow_sm},
+                0 8px 20px {shadow_lg};
 }}
-list, listview, row, listboxrow, actionrow, row.stagger-reveal-row {{
-    background-color: {ctrl_bg};
-    color: {ctrl_fg};
+.{cls} > list,
+.{cls} > listview,
+row.{cls},
+listboxrow.{cls},
+actionrow.{cls},
+row.stagger-reveal-row.{cls} {{
+    background-image: {panel_wipe};
+    background-color: transparent;
+    color: {fg};
     border-bottom-color: {ctrl_border};
 }}
-label {{
-    color: {ctrl_fg};
+.title-3.{cls},
+.title-4.{cls} {{
+    color: {fg};
+    background-image: {title_wipe};
+    box-shadow: inset 3px 0 0 {title_bar};
 }}
-.dim-label, .subtitle, row .subtitle, row .subtitle label, row label.subtitle {{
-    color: {ctrl_muted};
+.{cls} label {{
+    color: {fg};
 }}
-button.stakhal-btn {{
-    background-color: {ctrl_bg};
-    border-color: {ctrl_border};
-    color: {ctrl_fg};
+.{cls} .dim-label,
+.{cls} .subtitle {{
+    color: {muted};
 }}
-button.stakhal-btn.suggested-action {{
-    background-color: {cta_bg};
-    border-color: {cta_bg};
+button.stakhal-btn.{cls} {{
+    background-image: {panel_wipe};
+    background-color: transparent;
+    border-color: {card_border};
+    color: {fg};
+}}
+button.stakhal-btn.{cls} label {{
+    color: {fg};
+}}
+button.stakhal-btn.suggested-action.{cls} {{
+    background-image: {cta_wipe};
+    background-color: transparent;
+    border-color: {card_border};
     color: {cta_fg};
 }}
-entry, entry text, textview text {{
-    background-color: {ctrl_bg};
-    color: {ctrl_fg};
-    border-color: {ctrl_border};
+button.stakhal-btn.suggested-action.{cls} label {{
+    color: {cta_fg};
 }}
-dropdown button {{
-    background-color: {ctrl_bg};
-    color: {ctrl_fg};
-    border-color: {ctrl_sky_border};
+entry.{cls},
+dropdown.{cls} button {{
+    background-image: {panel_wipe};
+    background-color: transparent;
+    color: {fg};
+    border-color: {card_border};
+}}
+entry.{cls} text {{
+    background-color: transparent;
+    color: {fg};
 }}
 "#
-    )
+        ));
+    }
+
+    css
 }
 
 /// Pure clock managing frame-rate capping and pause/resume for tick-driven effects.
@@ -416,6 +611,7 @@ struct SkinOverlayInner {
     effects_active: Cell<bool>,
     morph_active: Cell<bool>,
     morph_provider: RefCell<Option<gtk4::CssProvider>>,
+    wipe_targets: RefCell<Vec<(glib::WeakRef<gtk4::Widget>, &'static str)>>,
     shimmer_clock: RefCell<AnimationClock>,
     shimmer_running: Cell<bool>,
     shimmer_tick_running: Cell<bool>,
@@ -529,6 +725,7 @@ impl SkinOverlayController {
             effects_active: Cell::new(false),
             morph_active: Cell::new(false),
             morph_provider: RefCell::new(None),
+            wipe_targets: RefCell::new(Vec::new()),
             shimmer_clock: RefCell::new(AnimationClock::new(SHIMMER_FRAME_INTERVAL)),
             shimmer_running: Cell::new(false),
             shimmer_tick_running: Cell::new(false),
@@ -651,6 +848,11 @@ impl SkinOverlayController {
 
     fn cleanup_morph_provider(&self) {
         self.0.morph_active.set(false);
+        for (weak, cls) in self.0.wipe_targets.borrow_mut().drain(..) {
+            if let Some(w) = weak.upgrade() {
+                w.remove_css_class(cls);
+            }
+        }
         if let Some(provider) = self.0.morph_provider.borrow_mut().take() {
             let display = gtk4::prelude::WidgetExt::display(&self.0.window);
             gtk4::style_context_remove_provider_for_display(&display, &provider);
@@ -689,10 +891,27 @@ impl SkinOverlayController {
             return;
         }
 
-        // Smoothly morph all UI element colors and Cairo palettes across 300 ms using a tiny
-        // user-priority CSS color provider paired with Palette::lerp (no screenshot capture).
+        // Swipe every element left-to-right across vertical stagger buckets (`stage-wipe-0..5`)
+        // paired with Cairo `Palette::lerp` redraws over 400 ms (zero screenshot capture).
         let from_pal = tokens::Palette::DEFAULT;
         let to_pal = tokens::Palette::STAGE;
+
+        let win_h = (self.0.window.height().max(1)) as f64;
+        let mut raw_targets = Vec::new();
+        collect_wipe_targets_recursive(
+            self.0.window.upcast_ref(),
+            &self.0.window,
+            win_h,
+            &mut raw_targets,
+        );
+        {
+            let mut stored = self.0.wipe_targets.borrow_mut();
+            for (widget, bucket) in raw_targets {
+                let cls = wipe_bucket_class(bucket);
+                widget.add_css_class(cls);
+                stored.push((widget.downgrade(), cls));
+            }
+        }
 
         let morph_provider = gtk4::CssProvider::new();
         morph_provider.connect_parsing_error(|_, section, err| {
@@ -755,8 +974,8 @@ impl SkinOverlayController {
                 .is_none_or(|prev| now.saturating_duration_since(prev) >= MORPH_FRAME_INTERVAL);
             if should_step {
                 last_step_at.set(Some(now));
-                let eased = morph_progress(elapsed_ms);
-                tokens::set_palette(tokens::Palette::lerp(&from_pal, &to_pal, eased));
+                let canvas_t = morph_tier_progress(linear_t, 0.12, 0.85);
+                tokens::set_palette(tokens::Palette::lerp(&from_pal, &to_pal, canvas_t));
                 ctrl_tick.redraw_palettes();
                 morph_provider.load_from_string(&morph_frame_css(&from_pal, &to_pal, linear_t));
             }
@@ -912,7 +1131,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_morph_progress_and_frame_css() {
+    fn test_wipe_gradient_and_bucket_css() {
         assert_eq!(morph_progress(0.0), 0.0);
         assert_eq!(morph_progress(-50.0), 0.0);
         assert_eq!(morph_progress(f64::NAN), 0.0);
@@ -921,17 +1140,48 @@ mod tests {
         let mid = morph_progress(MORPH_DURATION_MS * 0.5);
         assert!((mid - 0.875).abs() < 1e-6);
 
-        let css_start = morph_frame_css(&tokens::Palette::DEFAULT, &tokens::Palette::STAGE, 0.0);
+        // Wave buckets map [0.0, 1.0] into 0..6 cleanly
+        assert_eq!(wave_bucket_for_y(-0.5), 0);
+        assert_eq!(wave_bucket_for_y(f64::NAN), 0);
+        assert_eq!(wave_bucket_for_y(0.0), 0);
+        assert_eq!(wave_bucket_for_y(1.0), WAVE_BUCKET_COUNT - 1);
+        assert_eq!(wave_bucket_for_y(2.0), WAVE_BUCKET_COUNT - 1);
+
+        // Gradient stops stay strictly monotonic and valid across 0..=1
+        let def = tokens::Palette::DEFAULT;
+        let stg = tokens::Palette::STAGE;
+        let grad_start = build_wipe_gradient_css(
+            108,
+            0.0,
+            def.bg_panel.rgb(),
+            stg.bg_panel.rgb(),
+            stg.azure.rgb(),
+            stg.gold_light.rgb(),
+        );
+        assert!(grad_start.contains("#14181C 0%"));
+        assert!(grad_start.contains("#14181C 100%"));
+
+        let grad_mid = build_wipe_gradient_css(
+            108,
+            0.5,
+            def.bg_panel.rgb(),
+            stg.bg_panel.rgb(),
+            stg.azure.rgb(),
+            stg.gold_light.rgb(),
+        );
+        assert!(grad_mid.contains("#FFFFFF 0.00%"));
+        assert!(grad_mid.contains("#F5E3A8"));
+        assert!(grad_mid.contains("#14181C 100.00%"));
+
+        let css_start = morph_frame_css(&def, &stg, 0.0);
+        assert!(css_start.contains("stage-wipe-0"));
+        assert!(css_start.contains("stage-wipe-5"));
         assert!(css_start.contains("#0A0D10"));
         assert!(css_start.contains("#4FD1C5"));
 
-        let css_mid = morph_frame_css(&tokens::Palette::DEFAULT, &tokens::Palette::STAGE, 0.5);
-        assert!(!css_mid.contains("#0A0D10"));
-        assert!(!css_mid.contains("#F4F9FD"));
-
-        let css_end = morph_frame_css(&tokens::Palette::DEFAULT, &tokens::Palette::STAGE, 1.0);
-        assert!(css_end.contains("#F4F9FD"));
-        assert!(css_end.contains("#2E6DB4"));
+        let css_end = morph_frame_css(&def, &stg, 1.0);
+        assert!(css_end.contains("#FFFFFF 0%"));
+        assert!(css_end.contains("#2E6DB4 0%"));
     }
 
     #[test]

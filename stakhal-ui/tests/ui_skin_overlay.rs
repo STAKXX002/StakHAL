@@ -168,6 +168,8 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         let layout_start = Instant::now();
         while (hdr2.height() <= 0
             || hov2.height() <= 0
+            || win2.width() <= 0
+            || win2.height() <= 0
             || ctrl2.shimmer_area().height() == 0
             || !row_c.is_mapped()
             || win2
@@ -203,18 +205,23 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
             expected_y
         );
 
-        let sample_win_bg = |win: &adw::ApplicationWindow, target: &gtk4::Widget| -> (u8, u8, u8) {
+        let capture_win_pixels = |win: &adw::ApplicationWindow| -> (Vec<u8>, usize, usize) {
             let renderer = win
                 .native()
                 .and_then(|n| n.renderer())
                 .expect("realized native renderer");
             let paintable = gtk4::WidgetPaintable::new(Some(win));
-            let snap = gtk4::Snapshot::new();
-            paintable.snapshot(&snap, win.width() as f64, win.height() as f64);
-            let node = snap.to_node().expect("window snapshot node");
-            let tb = target
-                .compute_bounds(win)
-                .expect("target bounds inside window");
+            let mut node = None;
+            for _ in 0..5 {
+                let snap = gtk4::Snapshot::new();
+                paintable.snapshot(&snap, win.width().max(1) as f64, win.height().max(1) as f64);
+                node = snap.to_node();
+                if node.is_some() {
+                    break;
+                }
+                glib::MainContext::default().iteration(false);
+            }
+            let node = node.expect("window snapshot node");
             let sample_w = win.width().max(1);
             let sample_h = win.height().max(1);
             let bounds = graphene::Rect::new(0.0, 0.0, sample_w as f32, sample_h as f32);
@@ -223,17 +230,41 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
             let th = tex.height() as usize;
             let mut pixels = vec![0u8; tw * th * 4];
             tex.download(&mut pixels, tw * 4);
-            let sx = ((tb.x() + tb.width() * 0.5).clamp(0.0, (tw - 1) as f32)) as usize;
-            let sy = ((tb.y() + tb.height() * 0.85).clamp(0.0, (th - 1) as f32)) as usize;
+            (pixels, tw, th)
+        };
+        let sample_from_buf = |win: &adw::ApplicationWindow,
+                               buf: &[u8],
+                               tw: usize,
+                               th: usize,
+                               target: &gtk4::Widget,
+                               x_frac: f32,
+                               y_frac: f32|
+         -> (u8, u8, u8) {
+            let tb = target
+                .compute_bounds(win)
+                .expect("target bounds inside window");
+            let sx = ((tb.x() + tb.width() * x_frac).clamp(0.0, (tw - 1) as f32)) as usize;
+            let sy = ((tb.y() + tb.height() * y_frac).clamp(0.0, (th - 1) as f32)) as usize;
             let idx = (sy * tw + sx) * 4;
-            (pixels[idx], pixels[idx + 1], pixels[idx + 2])
+            (buf[idx], buf[idx + 1], buf[idx + 2])
         };
 
-        let bg_before = sample_win_bg(&win2, stack2.upcast_ref());
-        let btn_before = sample_win_bg(&win2, btn_shine.upcast_ref());
-        let hdr_before = sample_win_bg(&win2, hdr2.upcast_ref());
+        let (buf_before, bw, bh) = capture_win_pixels(&win2);
+        let bg_before = sample_from_buf(&win2, &buf_before, bw, bh, stack2.upcast_ref(), 0.5, 0.85);
+        let btn_before = sample_from_buf(
+            &win2,
+            &buf_before,
+            bw,
+            bh,
+            btn_shine.upcast_ref(),
+            0.5,
+            0.85,
+        );
+        let hdr_before = sample_from_buf(&win2, &buf_before, bw, bh, hdr2.upcast_ref(), 0.5, 0.85);
+        let row_before_l =
+            sample_from_buf(&win2, &buf_before, bw, bh, row_c.upcast_ref(), 0.12, 0.15);
 
-        // Trigger the unlock sequence: elements morph smoothly to Stage colors without a screenshot overlay
+        // Trigger the unlock sequence: each element wipes left-to-right into Stage colors
         ctrl2.trigger_unlock();
         let swap_time = Instant::now();
 
@@ -255,39 +286,45 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
             btn_shine.has_css_class("stage-shine"),
             "Build and Flash shine target must receive stage-shine on swap"
         );
+        let has_any_wipe_class =
+            |w: &gtk4::Widget| (0..6).any(|k| w.has_css_class(&format!("stage-wipe-{k}")));
+        assert!(
+            has_any_wipe_class(card2.upcast_ref())
+                && has_any_wipe_class(btn_shine.upcast_ref())
+                && has_any_wipe_class(row_c.upcast_ref()),
+            "Target elements must receive staggered stage-wipe-k classes on unlock"
+        );
         assert_eq!(
             ov2.last_child().as_ref(),
             Some(box2.upcast_ref::<gtk4::Widget>()),
-            "Element color morph must not attach a blocking screenshot overlay widget"
+            "Element color wipe must not attach a blocking screenshot overlay widget"
         );
 
         let mut observed_intermediate_pal = false;
+        let mut observed_element_gradient_split = false;
+        let mut best_split: Option<(u8, u8, u128)> = None;
         glib::MainContext::default().iteration(false);
-        let bg_t0 = sample_win_bg(&win2, stack2.upcast_ref());
-        let btn_t0 = sample_win_bg(&win2, btn_shine.upcast_ref());
-        while swap_time.elapsed() < Duration::from_millis(90) {
+        let (buf_t0, tw0, th0) = capture_win_pixels(&win2);
+        let bg_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, stack2.upcast_ref(), 0.5, 0.85);
+        let btn_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, btn_shine.upcast_ref(), 0.5, 0.85);
+        while swap_time.elapsed() < Duration::from_millis(340) {
             glib::MainContext::default().iteration(false);
             let cur = tokens::palette();
             if cur != tokens::Palette::DEFAULT && cur != tokens::Palette::STAGE {
                 observed_intermediate_pal = true;
             }
-            std::thread::sleep(Duration::from_millis(8));
-        }
-        let bg_t90 = sample_win_bg(&win2, stack2.upcast_ref());
-        let btn_t90 = sample_win_bg(&win2, btn_shine.upcast_ref());
-        let hdr_t90 = sample_win_bg(&win2, hdr2.upcast_ref());
-
-        while swap_time.elapsed() < Duration::from_millis(180) {
-            glib::MainContext::default().iteration(false);
-            let cur = tokens::palette();
-            if cur != tokens::Palette::DEFAULT && cur != tokens::Palette::STAGE {
-                observed_intermediate_pal = true;
+            if !observed_element_gradient_split && swap_time.elapsed() >= Duration::from_millis(70)
+            {
+                let (buf_m, mw, mh) = capture_win_pixels(&win2);
+                let row_l = sample_from_buf(&win2, &buf_m, mw, mh, row_c.upcast_ref(), 0.12, 0.15);
+                let row_r = sample_from_buf(&win2, &buf_m, mw, mh, row_c.upcast_ref(), 0.88, 0.15);
+                best_split = Some((row_l.0, row_r.0, swap_time.elapsed().as_millis()));
+                if row_l.0 > row_r.0 + 40 && row_l.2 > row_r.2 + 40 {
+                    observed_element_gradient_split = true;
+                }
             }
-            std::thread::sleep(Duration::from_millis(8));
+            std::thread::sleep(Duration::from_millis(12));
         }
-        let bg_mid = sample_win_bg(&win2, stack2.upcast_ref());
-        let btn_mid = sample_win_bg(&win2, btn_shine.upcast_ref());
-        let hdr_mid = sample_win_bg(&win2, hdr2.upcast_ref());
 
         while (ctrl2.is_morph_active() || btn_shine.has_css_class("stage-shine"))
             && swap_time.elapsed() < Duration::from_millis(MORPH_DURATION_MS as u64 + 1500)
@@ -301,11 +338,15 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         }
         while glib::MainContext::default().iteration(false) {}
 
-        let bg_after = sample_win_bg(&win2, stack2.upcast_ref());
-        let btn_after = sample_win_bg(&win2, btn_shine.upcast_ref());
-        let hdr_after = sample_win_bg(&win2, hdr2.upcast_ref());
+        let (buf_after, aw, ah) = capture_win_pixels(&win2);
+        let bg_after = sample_from_buf(&win2, &buf_after, aw, ah, stack2.upcast_ref(), 0.5, 0.85);
+        let btn_after =
+            sample_from_buf(&win2, &buf_after, aw, ah, btn_shine.upcast_ref(), 0.5, 0.85);
+        let hdr_after = sample_from_buf(&win2, &buf_after, aw, ah, hdr2.upcast_ref(), 0.5, 0.85);
+        let row_after_r =
+            sample_from_buf(&win2, &buf_after, aw, ah, row_c.upcast_ref(), 0.88, 0.15);
         eprintln!(
-            "morph bg: before={bg_before:?} t0={bg_t0:?} t90={bg_t90:?} t180={bg_mid:?} after={bg_after:?}\n      btn: before={btn_before:?} t0={btn_t0:?} t90={btn_t90:?} t180={btn_mid:?} after={btn_after:?}\n      hdr: before={hdr_before:?} t90={hdr_t90:?} t180={hdr_mid:?} after={hdr_after:?} | redraws={}, intermediate_pal={observed_intermediate_pal}",
+            "wipe samples: bg=({bg_before:?} -> {bg_t0:?} -> {bg_after:?}) btn=({btn_before:?} -> {btn_t0:?} -> {btn_after:?}) hdr=({hdr_before:?} -> {hdr_after:?}) row=({row_before_l:?} -> {row_after_r:?}) best_split={best_split:?} split={observed_element_gradient_split} redraws={} pal_mid={observed_intermediate_pal}",
             redraw_count.get()
         );
 
@@ -314,16 +355,14 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
             "Morph CSS provider must clean up cleanly after {MORPH_DURATION_MS} ms"
         );
         assert!(
-            bg_t90.0 > bg_before.0 + 15 && bg_t90.0 < bg_after.0 - 10,
-            "Window background must actively morph smoothly through intermediate RGB at 90ms (before={bg_before:?}, t90={bg_t90:?}, after={bg_after:?})"
+            !has_any_wipe_class(card2.upcast_ref())
+                && !has_any_wipe_class(btn_shine.upcast_ref())
+                && !has_any_wipe_class(row_c.upcast_ref()),
+            "Temporary stage-wipe-k classes must be removed cleanly after morph completes"
         );
         assert!(
-            hdr_mid.0 > hdr_before.0 + 10 && hdr_mid.0 < hdr_after.0 - 10,
-            "HeaderBar must actively morph smoothly toward Stage indigo at 180ms (before={hdr_before:?}, t180={hdr_mid:?}, after={hdr_after:?})"
-        );
-        assert!(
-            btn_mid.1 > btn_after.1 + 15 && btn_mid.1 < btn_before.1 - 15,
-            "Button background must actively morph smoothly through intermediate RGB at 180ms (before={btn_before:?}, t180={btn_mid:?}, after={btn_after:?})"
+            observed_element_gradient_split,
+            "Individual element row_c must show an active left-to-right wipe gradient split during unlock"
         );
         assert_eq!(
             tokens::palette(),
@@ -346,6 +385,10 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         assert!(
             bg_after.0 > bg_before.0 + 100 && bg_after.2 > bg_before.2 + 100,
             "Background must visibly transition from dark void {bg_before:?} to light Stage {bg_after:?}"
+        );
+        assert!(
+            row_after_r.0 > row_before_l.0 + 100 && hdr_after.0 > hdr_before.0 + 20,
+            "Row and HeaderBar must reach bright Stage and indigo targets"
         );
 
         // Wait until initial unlock flash (600 ms) and initial periodic sweep (1.2 s) complete
