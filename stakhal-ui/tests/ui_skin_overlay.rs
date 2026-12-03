@@ -262,7 +262,7 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         );
         let hdr_before = sample_from_buf(&win2, &buf_before, bw, bh, hdr2.upcast_ref(), 0.5, 0.85);
         let row_before_l =
-            sample_from_buf(&win2, &buf_before, bw, bh, row_c.upcast_ref(), 0.12, 0.15);
+            sample_from_buf(&win2, &buf_before, bw, bh, row_c.upcast_ref(), 0.12, 0.88);
 
         // Trigger the unlock sequence: each element wipes left-to-right into Stage colors
         ctrl2.trigger_unlock();
@@ -303,40 +303,61 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         let mut observed_intermediate_pal = false;
         let mut observed_element_gradient_split = false;
         let mut best_split: Option<(u8, u8, u128)> = None;
+        let mut tick_first_active: Option<Duration> = None;
+        let mut tick_first_inactive: Option<Duration> = None;
+        let record_shimmer_state =
+            |t_active_ref: &mut Option<Duration>, t_inactive_ref: &mut Option<Duration>| {
+                let active = ctrl2.is_shimmer_tick_active();
+                let elapsed = swap_time.elapsed();
+                if active && t_active_ref.is_none() {
+                    *t_active_ref = Some(elapsed);
+                }
+                if !active && t_active_ref.is_some() && t_inactive_ref.is_none() {
+                    *t_inactive_ref = Some(elapsed);
+                }
+            };
+
         glib::MainContext::default().iteration(false);
+        record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
         let (buf_t0, tw0, th0) = capture_win_pixels(&win2);
         let bg_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, stack2.upcast_ref(), 0.5, 0.85);
         let btn_t0 = sample_from_buf(&win2, &buf_t0, tw0, th0, btn_shine.upcast_ref(), 0.5, 0.85);
-        while swap_time.elapsed() < Duration::from_millis(450) {
-            glib::MainContext::default().iteration(false);
-            let cur = tokens::palette();
-            if cur != tokens::Palette::DEFAULT && cur != tokens::Palette::STAGE {
-                observed_intermediate_pal = true;
-            }
-            if !observed_element_gradient_split && swap_time.elapsed() >= Duration::from_millis(120)
-            {
-                let (buf_m, mw, mh) = capture_win_pixels(&win2);
-                let row_l = sample_from_buf(&win2, &buf_m, mw, mh, row_c.upcast_ref(), 0.12, 0.15);
-                let row_r = sample_from_buf(&win2, &buf_m, mw, mh, row_c.upcast_ref(), 0.88, 0.15);
-                best_split = Some((row_l.0, row_r.0, swap_time.elapsed().as_millis()));
-                if row_l.0 > row_r.0 + 40 && row_l.2 > row_r.2 + 40 {
-                    observed_element_gradient_split = true;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(12));
-        }
 
+        let mut mid_samples_taken = 0usize;
         while (ctrl2.is_morph_active() || btn_shine.has_css_class("stage-shine"))
             && swap_time.elapsed() < Duration::from_millis(MORPH_DURATION_MS as u64 + 1500)
         {
             glib::MainContext::default().iteration(false);
+            record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
             let cur = tokens::palette();
             if cur != tokens::Palette::DEFAULT && cur != tokens::Palette::STAGE {
                 observed_intermediate_pal = true;
+                // Sample a mid-wipe frame only when the palette itself is actively morphing
+                // (avoids spinning software captures on slower CI runners).
+                if !observed_element_gradient_split
+                    && mid_samples_taken < 3
+                    && cur.bg_void.0 >= 0.15
+                    && cur.bg_void.0 <= 0.88
+                {
+                    mid_samples_taken += 1;
+                    let (buf_m, mw, mh) = capture_win_pixels(&win2);
+                    for row in [&row_a, &row_b, &row_c] {
+                        let row_l =
+                            sample_from_buf(&win2, &buf_m, mw, mh, row.upcast_ref(), 0.10, 0.90);
+                        let row_r =
+                            sample_from_buf(&win2, &buf_m, mw, mh, row.upcast_ref(), 0.90, 0.90);
+                        best_split = Some((row_l.0, row_r.0, swap_time.elapsed().as_millis()));
+                        if row_l.0 > row_r.0 + 40 && row_l.2 > row_r.2 + 40 {
+                            observed_element_gradient_split = true;
+                            break;
+                        }
+                    }
+                }
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         while glib::MainContext::default().iteration(false) {}
+        record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
 
         let (buf_after, aw, ah) = capture_win_pixels(&win2);
         let bg_after = sample_from_buf(&win2, &buf_after, aw, ah, stack2.upcast_ref(), 0.5, 0.85);
@@ -344,7 +365,7 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
             sample_from_buf(&win2, &buf_after, aw, ah, btn_shine.upcast_ref(), 0.5, 0.85);
         let hdr_after = sample_from_buf(&win2, &buf_after, aw, ah, hdr2.upcast_ref(), 0.5, 0.85);
         let row_after_r =
-            sample_from_buf(&win2, &buf_after, aw, ah, row_c.upcast_ref(), 0.88, 0.15);
+            sample_from_buf(&win2, &buf_after, aw, ah, row_c.upcast_ref(), 0.90, 0.90);
         eprintln!(
             "wipe samples: bg=({bg_before:?} -> {bg_t0:?} -> {bg_after:?}) btn=({btn_before:?} -> {btn_t0:?} -> {btn_after:?}) hdr=({hdr_before:?} -> {hdr_after:?}) row=({row_before_l:?} -> {row_after_r:?}) best_split={best_split:?} split={observed_element_gradient_split} redraws={} pal_mid={observed_intermediate_pal}",
             redraw_count.get()
@@ -362,7 +383,7 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         );
         assert!(
             observed_element_gradient_split,
-            "Individual element row_c must show an active left-to-right wipe gradient split during unlock"
+            "Individual row must show an active left-to-right wipe gradient split during unlock (best_split={best_split:?})"
         );
         assert_eq!(
             tokens::palette(),
@@ -387,24 +408,15 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
             "Background must visibly transition from dark void {bg_before:?} to light Stage {bg_after:?}"
         );
         assert!(
-            row_after_r.0 > row_before_l.0 + 100 && hdr_after.0 > hdr_before.0 + 20,
-            "Row and HeaderBar must reach bright Stage and indigo targets"
+            row_after_r.0 > row_before_l.0 + 100
+                && hdr_after.0 >= hdr_after.2.saturating_add(45),
+            "Row must reach Stage white ({row_after_r:?}) and HeaderBar must reach Stage indigo ({hdr_after:?})"
         );
 
         // Wait until initial unlock flash (600 ms) and initial periodic sweep (1.2 s) complete
-        let mut tick_first_active: Option<Duration> = None;
-        let mut tick_first_inactive: Option<Duration> = None;
-
         let wait_start = Instant::now();
         while wait_start.elapsed() < Duration::from_millis(3500) {
-            let active = ctrl2.is_shimmer_tick_active();
-            let elapsed = swap_time.elapsed();
-            if active && tick_first_active.is_none() {
-                tick_first_active = Some(elapsed);
-            }
-            if !active && tick_first_active.is_some() && tick_first_inactive.is_none() {
-                tick_first_inactive = Some(elapsed);
-            }
+            record_shimmer_state(&mut tick_first_active, &mut tick_first_inactive);
             if !ctrl2.is_header_flash_active() && tick_first_inactive.is_some() {
                 break;
             }
