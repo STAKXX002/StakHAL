@@ -325,7 +325,7 @@ fn collect_queried_states_in_node(
     }
 }
 
-fn collect_command_table(root: Node, source_bytes: &[u8]) -> HashMap<String, String> {
+pub(crate) fn collect_command_table(root: Node, source_bytes: &[u8]) -> HashMap<String, String> {
     let mut fn_to_cmd = HashMap::new();
     collect_command_table_recursive(root, source_bytes, &mut fn_to_cmd);
     fn_to_cmd

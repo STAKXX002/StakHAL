@@ -302,44 +302,81 @@ pub fn extract_project_command_names(main_c_path: &Path) -> Vec<String> {
     commands
 }
 
-/// Parses entries like { "GO", cmd_go }, { "CAL", cmd_cal } from C source.
+/// Parses entries like { "GO", cmd_go }, { "CAL", cmd_cal } from C command-table initializers.
 fn parse_command_table_entries(content: &str) -> Vec<String> {
-    let mut commands = Vec::new();
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&tree_sitter_c::language()).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(content, None) else {
+        return Vec::new();
+    };
 
-    let mut search_from = 0;
-    while let Some(pos) = content[search_from..].find('{') {
-        let abs_pos = search_from + pos;
-        if let Some(close_pos) = content[abs_pos..].find('}') {
-            let block = &content[abs_pos..abs_pos + close_pos + 1];
-            if let Some(str_start) = block.find('"') {
-                if let Some(str_end) = block[str_start + 1..].find('"') {
-                    let cmd_str = &block[str_start + 1..str_start + 1 + str_end];
-                    let after_str = &block[str_start + 1 + str_end + 1..];
-                    if let Some(comma_pos) = after_str.find(',') {
-                        let after_comma = after_str[comma_pos + 1..].trim();
-                        let ident: String = after_comma
-                            .chars()
-                            .take_while(|c| c.is_alphanumeric() || *c == '_')
-                            .collect();
-                        if !ident.is_empty()
-                            && !cmd_str.is_empty()
-                            && cmd_str.len() <= 16
-                            && cmd_str
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                        {
-                            commands.push(cmd_str.to_string());
-                        }
-                    }
-                }
-            }
-            search_from = abs_pos + close_pos + 1;
-        } else {
-            break;
+    let mut commands = Vec::new();
+    collect_command_table_entries(tree.root_node(), content.as_bytes(), &mut commands);
+    commands
+}
+
+fn collect_command_table_entries(
+    node: tree_sitter::Node,
+    source_bytes: &[u8],
+    commands: &mut Vec<String>,
+) {
+    if node.kind() == "initializer_list"
+        && node
+            .parent()
+            .is_some_and(|p| p.kind() == "initializer_list")
+    {
+        if let Some(cmd) = extract_command_entry(node, source_bytes) {
+            commands.push(cmd);
+            return;
         }
     }
 
-    commands
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_command_table_entries(child, source_bytes, commands);
+    }
+}
+
+fn extract_command_entry(entry_node: tree_sitter::Node, source_bytes: &[u8]) -> Option<String> {
+    let mut elements = Vec::new();
+    let mut cursor = entry_node.walk();
+    for child in entry_node.children(&mut cursor) {
+        let kind = child.kind();
+        if kind != "{" && kind != "}" && kind != "," && kind != "comment" {
+            let val = if kind == "initializer_pair" {
+                child.child_by_field_name("value")?
+            } else {
+                child
+            };
+            elements.push(val);
+        }
+    }
+
+    if elements.len() < 2 {
+        return None;
+    }
+
+    if elements[0].kind() != "string_literal" || elements[1].kind() != "identifier" {
+        return None;
+    }
+
+    let raw = elements[0].utf8_text(source_bytes).ok()?.trim();
+    let cmd_str = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let ident = elements[1].utf8_text(source_bytes).ok()?.trim();
+
+    if !ident.is_empty()
+        && !cmd_str.is_empty()
+        && cmd_str.len() <= 16
+        && cmd_str
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        Some(cmd_str.to_string())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -382,5 +419,31 @@ mod tests {
                 commands
             );
         }
+    }
+
+    #[test]
+    fn test_parse_command_table_ignores_for_loop_strings_like_mid() {
+        let c_src = r#"
+typedef void (*CommandFn)(uint32_t now, int argc, char **argv);
+typedef struct { const char *name; CommandFn fn; } Command;
+
+static const Command commandTable[] = {
+    { "NEXT", cmd_next },
+    { "ZERO", cmd_zero },
+    { .name = "STAGE", .fn = cmd_stage },
+};
+
+void alignment_print_status(void) {
+    for (int i = 0; i < 4; i++) {
+        const char *pos = "MID";
+        if (i == 0) pos = "MIN";
+        else if (i == 1) pos = "MAX";
+        printf("A%d %s\r\n", i + 1, pos);
+    }
+}
+"#;
+        let cmds = parse_command_table_entries(c_src);
+        assert_eq!(cmds, vec!["NEXT", "ZERO", "STAGE"]);
+        assert!(!cmds.iter().any(|c| c == "MID"));
     }
 }

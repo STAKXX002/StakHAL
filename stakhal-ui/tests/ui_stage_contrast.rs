@@ -5,7 +5,9 @@ use gtk4::gsk;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use stakhal_ui::{apply_skin, ui};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 fn srgb_channel_to_linear(c: u8) -> f64 {
@@ -30,24 +32,50 @@ fn wcag_contrast_rgb(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-fn render_widget_to_surface(widget: &impl IsA<gtk4::Widget>) -> cairo::ImageSurface {
-    let w = widget.width().max(1);
-    let h = widget.height().max(1);
+fn try_render_widget_to_surface(widget: &impl IsA<gtk4::Widget>) -> Option<cairo::ImageSurface> {
     let paintable = gtk4::WidgetPaintable::new(Some(widget));
+    let iw = paintable.intrinsic_width();
+    let ih = paintable.intrinsic_height();
+    let w = if iw > 0 { iw } else { widget.width().max(1) };
+    let h = if ih > 0 { ih } else { widget.height().max(1) };
     let snapshot = gtk4::Snapshot::new();
     paintable.snapshot(&snapshot, w as f64, h as f64);
-    let node = snapshot
-        .to_node()
-        .expect("widget paintable produced render node");
+    let mut node = snapshot.to_node()?;
 
-    let surface =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).expect("create image surface");
+    eprintln!("root render node type: {:?}", node.node_type());
+    eprintln!("widget width and height: {}x{}", w, h);
+
+    if let Some(tn) = node.downcast_ref::<gsk::TransformNode>() {
+        let transform = tn.transform();
+        let cat = transform.category();
+        let (dx, dy) = if cat == gsk::TransformCategory::_2dTranslate {
+            transform.to_translate()
+        } else {
+            let (_, _, x, y) = transform.to_affine();
+            (x, y)
+        };
+        let child_type = tn.child().node_type();
+        eprintln!(
+            "TransformNode category: {:?}, translation: ({}, {}), child node type: {:?}",
+            cat, dx, dy, child_type
+        );
+        assert!(
+            matches!(
+                cat,
+                gsk::TransformCategory::Identity | gsk::TransformCategory::_2dTranslate
+            ),
+            "TransformNode category must be Identity or 2D translate, got {cat:?}"
+        );
+        node = tn.child();
+    }
+
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
     {
-        let cr = cairo::Context::new(&surface).expect("create cairo context");
+        let cr = cairo::Context::new(&surface).ok()?;
         gsk::RenderNode::draw(&node, &cr);
     }
     surface.flush();
-    surface
+    Some(surface)
 }
 
 fn surface_pixel(surface: &mut cairo::ImageSurface, x: i32, y: i32) -> (u8, u8, u8, u8) {
@@ -147,13 +175,38 @@ where
     None
 }
 
-fn pump_events(duration: Duration) {
+// Since animations are disabled before applying the skin, identical rendered snapshots
+// across consecutive event loop iterations confirm that layout and styling have fully settled.
+fn wait_for_stable_surface(win: &impl IsA<gtk4::Widget>) -> cairo::ImageSurface {
     let start = Instant::now();
-    while start.elapsed() < duration {
+    let timeout = Duration::from_secs(3);
+    let mut prev_surface: Option<cairo::ImageSurface> = None;
+    let mut consecutive_matches = 0;
+
+    while start.elapsed() < timeout {
         while glib::MainContext::default().iteration(false) {}
-        std::thread::sleep(Duration::from_millis(10));
+        if let Some(mut cur_surface) = try_render_widget_to_surface(win) {
+            if let Some(mut prev) = prev_surface {
+                let matches = match (cur_surface.data(), prev.data()) {
+                    (Ok(cur_data), Ok(prev_data)) => *cur_data == *prev_data,
+                    _ => false,
+                };
+                if matches {
+                    consecutive_matches += 1;
+                    if consecutive_matches >= 5 {
+                        return cur_surface;
+                    }
+                } else {
+                    consecutive_matches = 0;
+                }
+            }
+            prev_surface = Some(cur_surface);
+        }
+        std::thread::yield_now();
     }
-    while glib::MainContext::default().iteration(false) {}
+    panic!(
+        "Rendered surface failed to stabilize: 3 s timeout expired with only {consecutive_matches}/5 consecutive identical frames"
+    );
 }
 
 fn assert_min_contrast(
@@ -186,13 +239,33 @@ fn test_stage_rendered_wcag_contrast() {
     };
     let _ = adw::init();
 
+    let parse_errors: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let provider = gtk4::CssProvider::new();
+    let errs_cb = Rc::clone(&parse_errors);
+    provider.connect_parsing_error(move |_, section, error| {
+        let msg = format!(
+            "CSS parse error at lines {}-{}: {}",
+            section.start_location().lines() + 1,
+            section.end_location().lines() + 1,
+            error
+        );
+        eprintln!("{msg}");
+        errs_cb.borrow_mut().push(msg);
+    });
     gtk4::style_context_add_provider_for_display(
         &display,
         &provider,
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
     apply_skin(&provider, ui::tokens::Palette::STAGE);
+    assert!(
+        parse_errors.borrow().is_empty(),
+        "Stage CSS parse errors after apply_skin: {:?}",
+        parse_errors.borrow()
+    );
 
     let header_bar = adw::HeaderBar::new();
     header_bar.set_show_end_title_buttons(false);
@@ -448,9 +521,6 @@ fn test_stage_rendered_wcag_contrast() {
         .build();
     toast_overlay.add_toast(toast);
 
-    // Wait long enough for libadwaita toast show transition and layout to settle completely.
-    pump_events(Duration::from_millis(500));
-
     let find_lbl = |parent: &gtk4::Widget, txt: &str| {
         find_descendant(parent, &|w| {
             w.downcast_ref::<gtk4::Label>()
@@ -467,6 +537,39 @@ fn test_stage_rendered_wcag_contrast() {
     let sel_sub_lbl = find_lbl(row_selected.upcast_ref(), "Loopback Mode");
     let sug_btn_lbl = find_lbl(btn_suggested.upcast_ref(), "Suggested Action TEXT");
 
+    // Wait until rendered window frame is stable across consecutive iterations.
+    let mut surface = wait_for_stable_surface(&win);
+
+    let sec_outer = widget_bounds_in(&lbl_section, &win, 0, 0);
+
+    let tmp_dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let png_path = tmp_dir.join("stage_contrast_window.png");
+    if let Ok(mut f) = std::fs::File::create(&png_path) {
+        let _ = surface.write_to_png(&mut f);
+    }
+    let crop_x0 = (sec_outer.x0 - 8).max(0);
+    let crop_y0 = (sec_outer.y0 - 8).max(0);
+    let crop_x1 = (sec_outer.x1 + 8).min(surface.width());
+    let crop_y1 = (sec_outer.y1 + 8).min(surface.height());
+    let crop_w = (crop_x1 - crop_x0).max(1);
+    let crop_h = (crop_y1 - crop_y0).max(1);
+
+    if let Ok(crop_surf) =
+        cairo::ImageSurface::create(cairo::Format::ARgb32, crop_w * 4, crop_h * 4)
+    {
+        if let Ok(cr) = cairo::Context::new(&crop_surf) {
+            cr.scale(4.0, 4.0);
+            let _ = cr.set_source_surface(&surface, -crop_x0 as f64, -crop_y0 as f64);
+            cr.source().set_filter(cairo::Filter::Nearest);
+            let _ = cr.paint();
+        }
+        let crop_path = tmp_dir.join("stage_contrast_label_crop.png");
+        if let Ok(mut f) = std::fs::File::create(&crop_path) {
+            let _ = crop_surf.write_to_png(&mut f);
+        }
+    }
+
     let toast_widget = find_descendant(toast_overlay.upcast_ref(), &|w| w.css_name() == "toast")
         .expect("ToastOverlay must contain mapped toast widget");
     assert!(
@@ -479,10 +582,7 @@ fn test_stage_rendered_wcag_contrast() {
     let toast_label = find_lbl(&toast_widget, "Stage Skin Activated");
     let toast_btn_label = find_lbl(&toast_widget, "Dismiss");
 
-    let mut surface = render_widget_to_surface(&win);
-
     // 1. Section title (.title-4): sky gradient fill, gold left accent, primary text (>= 4.5)
-    let sec_outer = widget_bounds_in(&lbl_section, &win, 0, 0);
     let sec_inner = widget_bounds_in(&lbl_section, &win, 4, 2);
     let sec_bg_px = surface_pixel(&mut surface, sec_inner.x0 + 2, sec_outer.y0 + 2);
     let sec_bg = (sec_bg_px.0, sec_bg_px.1, sec_bg_px.2);
@@ -507,14 +607,33 @@ fn test_stage_rendered_wcag_contrast() {
         sec_cr >= 4.5,
         "section title contrast {sec_cr:.2} < 4.5 (fg={sec_fg:?}, bg={sec_bg:?})"
     );
-    let sec_gold_px = surface_pixel(
-        &mut surface,
-        sec_outer.x0 + 1,
-        (sec_outer.y0 + sec_outer.y1) / 2,
-    );
+    eprintln!("section title bounds (sec_outer): {sec_outer:?}");
+    let mid_y = (sec_outer.y0 + sec_outer.y1) / 2;
+    let top_y = sec_outer.y0 + 3;
+    let mut mid_row_dump = String::new();
+    for x in (sec_outer.x0 - 4)..=(sec_outer.x0 + 12) {
+        let p = surface_pixel(&mut surface, x, mid_y);
+        let s = format!("x={x} rgba={p:?}");
+        eprintln!("{s}");
+        if !mid_row_dump.is_empty() {
+            mid_row_dump.push_str(", ");
+        }
+        mid_row_dump.push_str(&s);
+    }
+    let mut top_row_dump = String::new();
+    for x in (sec_outer.x0 - 4)..=(sec_outer.x0 + 12) {
+        let p = surface_pixel(&mut surface, x, top_y);
+        let s = format!("x={x} rgba={p:?}");
+        eprintln!("{s}");
+        if !top_row_dump.is_empty() {
+            top_row_dump.push_str(", ");
+        }
+        top_row_dump.push_str(&s);
+    }
+    let sec_gold_px = surface_pixel(&mut surface, sec_outer.x0 + 1, mid_y);
     assert!(
-        sec_gold_px.0 > sec_gold_px.2 + 40,
-        "section title left border {sec_gold_px:?} must render @gold"
+        sec_gold_px.0 as i32 > sec_gold_px.2 as i32 + 40,
+        "section title left border {sec_gold_px:?} must render @gold; mid row: [{mid_row_dump}]; top row: [{top_row_dump}]"
     );
     let (norm_fg, _, _) =
         assert_min_contrast(&mut surface, &lbl_normal, &win, 0, 4.5, "normal label");
@@ -599,7 +718,7 @@ fn test_stage_rendered_wcag_contrast() {
     );
     let sel_bar_rgb = (sel_bar_px.0, sel_bar_px.1, sel_bar_px.2);
     assert!(
-        sel_bar_rgb.2 > sel_bar_rgb.0 + 40 && sel_bar_rgb.0 < 120,
+        sel_bar_rgb.2 as i32 > sel_bar_rgb.0 as i32 + 40 && sel_bar_rgb.0 < 120,
         "selected row left edge {sel_bar_rgb:?} must render @accent inset bar"
     );
 
@@ -677,7 +796,7 @@ fn test_stage_rendered_wcag_contrast() {
     let (icon_fg, _, _) =
         assert_min_contrast(&mut surface, &icon_btn, &win, 2, 4.5, "accent icon button");
     assert!(
-        icon_fg.2 > icon_fg.0 + 40,
+        icon_fg.2 as i32 > icon_fg.0 as i32 + 40,
         "icon button glyph {icon_fg:?} must be accent blue"
     );
 
@@ -738,7 +857,8 @@ fn test_stage_rendered_wcag_contrast() {
         "bottom gradient muted label",
     );
     assert!(
-        grad_p_bg.2 > grad_p_bg.0 + 10 && grad_m_bg.2 > grad_m_bg.0 + 10,
+        grad_p_bg.2 as i32 > grad_p_bg.0 as i32 + 10
+            && grad_m_bg.2 as i32 > grad_m_bg.0 as i32 + 10,
         "bottom labels must sit on tinted azure window gradient (got {grad_p_bg:?}, {grad_m_bg:?})"
     );
 
@@ -777,6 +897,9 @@ fn test_stage_rendered_wcag_contrast() {
         "Toast top-left corner {corner_rgb:?} must show rounded pill transparency over light background, not header navy {header_rgb:?}"
     );
 
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_enable_animations(true);
+    }
     win.close();
     gtk4::style_context_remove_provider_for_display(&display, &provider);
     apply_skin(&provider, ui::tokens::Palette::DEFAULT);

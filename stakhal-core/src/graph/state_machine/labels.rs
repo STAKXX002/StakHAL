@@ -66,6 +66,28 @@ pub(crate) fn extract_first_argument_info(
     None
 }
 
+pub(crate) fn extract_fault_argument_info(
+    call_node: Node,
+    source_bytes: &[u8],
+) -> Option<CallArgInfo> {
+    if let Some(arg_list) = call_node.child_by_field_name("arguments") {
+        let mut cursor = arg_list.walk();
+        for child in arg_list.children(&mut cursor) {
+            if child.kind() == "string_literal" {
+                let mut text = node_text(child, source_bytes);
+                if text.starts_with('"') && text.ends_with('"') && text.len() >= 2 {
+                    text = text[1..text.len() - 1].to_string();
+                }
+                return Some(CallArgInfo {
+                    text,
+                    is_string_literal: true,
+                });
+            }
+        }
+    }
+    extract_first_argument_info(call_node, source_bytes)
+}
+
 pub(crate) fn extract_command_string(guard: &str) -> Option<String> {
     if let Some(idx) = guard.find("strcmp") {
         let after_strcmp = &guard[idx..];

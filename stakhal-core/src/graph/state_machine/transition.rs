@@ -8,8 +8,8 @@ use super::cross_file::resolve_cross_file_command_transitions;
 use super::discovery::extract_function_name;
 use super::labels::{
     clean_guard_text, clean_printf_literal, differs_meaningfully, extract_command_string,
-    extract_first_argument_info, find_following_printf, node_text, prettify_guard,
-    strip_variant_prefix,
+    extract_fault_argument_info, extract_first_argument_info, find_following_printf, node_text,
+    prettify_guard, strip_variant_prefix,
 };
 use super::model::{
     AmbiguousTransition, AppStateMachine, AppTransition, StateMachineCandidate, TransitionType,
@@ -91,6 +91,15 @@ pub fn extract_state_machine_transitions(
         &helpers,
         &mut transitions,
         &mut ambiguous_transitions,
+    );
+
+    // 4. Resolve table-driven transitions (e.g. PhaseDef phase_table[] / zero_phase)
+    super::table_driven::extract_table_driven_transitions(
+        root,
+        source_bytes,
+        file_path,
+        candidate,
+        &mut transitions,
     );
 
     let mut states = candidate.enum_def.variants.clone();
@@ -439,7 +448,7 @@ fn check_helper_call(
             && ctx.active_states.as_ref().is_some_and(|st| !st.is_empty())
         {
             let line = node.start_position().row + 1;
-            let arg_info = extract_first_argument_info(node, source_bytes);
+            let arg_info = extract_fault_argument_info(node, source_bytes);
             let arg_text = arg_info.as_ref().map(|a| a.text.clone());
 
             let label = if let Some(ref arg) = arg_info {
@@ -510,7 +519,7 @@ fn check_helper_call(
     }
 }
 
-fn is_fault_coordinator_name(name: &str) -> bool {
+pub(crate) fn is_fault_coordinator_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     (lower.contains("fault") || lower.contains("panic") || lower.contains("abort"))
         && !lower.contains("clear")

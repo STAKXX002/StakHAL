@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod labels;
 pub mod layout;
 pub mod model;
+pub(crate) mod table_driven;
 pub mod transition;
 
 pub use builder::*;
@@ -1652,5 +1653,246 @@ mod tests {
             opening.x,
             closing.x
         );
+    }
+
+    #[test]
+    fn test_table_driven_motion_stage_state_machine_and_layout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inc = dir.path().join("Core/Inc");
+        let src = dir.path().join("Core/Src");
+        std::fs::create_dir_all(&inc).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+
+        std::fs::write(
+            inc.join("axis.h"),
+            r#"
+typedef enum { DIR_NONE = 0, DIR_MIN, DIR_MAX } AxisDir;
+typedef enum { STOP_NONE = 0, STOP_MIN, STOP_MAX } AxisStop;
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            inc.join("alignment.h"),
+            r#"
+typedef enum {
+    STAGE_UNKNOWN = -1,
+    STAGE_0       = 0,
+    STAGE_1       = 1,
+    STAGE_2       = 2
+} MotionStage;
+
+MotionStage alignment_stage(void);
+bool alignment_next(void);
+bool alignment_zero(void);
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            src.join("alignment.c"),
+            r#"
+#include "alignment.h"
+#include "axis.h"
+
+typedef struct {
+    MotionStage from_stage;
+    MotionStage target_stage;
+    uint8_t     axis_mask;
+    AxisDir     dir;
+    bool        check_skew;
+} PhaseDef;
+
+static const PhaseDef phase_table[] = {
+    { STAGE_0, STAGE_1, 0x05, DIR_MIN, true },
+    { STAGE_1, STAGE_2, 0x0A, DIR_MIN, true },
+    { STAGE_2, STAGE_0, 0x0F, DIR_MAX, true },
+};
+
+static const PhaseDef zero_phase = { STAGE_UNKNOWN, STAGE_0, 0x0F, DIR_MAX, false };
+static PhaseDef active_phase;
+
+static void fault_axis(int i, const char *msg) {
+    char buf[40];
+    snprintf(buf, sizeof(buf), "A%d %s", i + 1, msg);
+    system_fault(buf);
+}
+
+MotionStage alignment_stage(void) {
+    if (at_max(0) && at_max(1) && at_max(2) && at_max(3)) return STAGE_0;
+    if (at_min(0) && at_max(1) && at_min(2) && at_max(3)) return STAGE_1;
+    if (at_min(0) && at_min(1) && at_min(2) && at_min(3)) return STAGE_2;
+    return STAGE_UNKNOWN;
+}
+
+bool alignment_next(void) {
+    MotionStage s = alignment_stage();
+    for (unsigned i = 0; i < 3; i++) {
+        if (phase_table[i].from_stage == s) {
+            return start_phase(&phase_table[i]);
+        }
+    }
+    return false;
+}
+
+bool alignment_zero(void) {
+    if (alignment_stage() == STAGE_0) {
+        return true;
+    }
+    return start_phase(&zero_phase);
+}
+
+void alignment_update(uint32_t now) {
+    if (axis_min_active(0) && axis_max_active(0)) {
+        fault_axis(0, "SWITCH CONFLICT");
+        return;
+    }
+    if (need_release) {
+        fault_axis(0, "SWITCH STUCK");
+        return;
+    }
+    if (skew_failed) {
+        system_fault("SKEW");
+        return;
+    }
+    if (timed_out) {
+        fault_axis(0, "TIMEOUT");
+        return;
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            src.join("commands.c"),
+            r#"
+typedef void (*CommandFn)(uint32_t now, int argc, char **argv);
+typedef struct { const char *name; CommandFn fn; } Command;
+static void cmd_next(uint32_t now, int argc, char **argv) { alignment_next(); }
+static void cmd_zero(uint32_t now, int argc, char **argv) { alignment_zero(); }
+static const Command commandTable[] = {
+    { "NEXT", cmd_next },
+    { "ZERO", cmd_zero },
+};
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            src.join("hatch.c"),
+            r#"
+typedef enum { HATCH_IDLE, HATCH_DEADTIME, HATCH_OPENING, HATCH_CLOSING } HatchState;
+static HatchState hatchState = HATCH_IDLE;
+static HatchState pendingState = HATCH_IDLE;
+void hatch_update(uint32_t now) {
+    switch (hatchState) {
+    case HATCH_DEADTIME:
+        hatchState = pendingState;
+        break;
+    case HATCH_OPENING:
+        hatchState = HATCH_IDLE;
+        break;
+    case HATCH_CLOSING:
+        hatchState = HATCH_IDLE;
+        break;
+    case HATCH_IDLE:
+    default:
+        break;
+    }
+}
+"#,
+        )
+        .unwrap();
+
+        let main_c = src.join("main.c");
+        std::fs::write(&main_c, "int main(void) { return 0; }\n").unwrap();
+
+        let candidates =
+            discover_state_machines_in_project(&main_c).expect("discover should succeed");
+        assert_eq!(
+            candidates.len(),
+            2,
+            "Expected HatchState and MotionStage (without AxisDir/AxisStop), got: {:?}",
+            candidates
+                .iter()
+                .map(|c| &c.display_name)
+                .collect::<Vec<_>>()
+        );
+
+        let motion_cand = candidates
+            .iter()
+            .find(|c| c.enum_def.name == "MotionStage")
+            .expect("MotionStage candidate must be discovered");
+        assert_eq!(motion_cand.var.initial_value.as_deref(), Some("STAGE_0"));
+
+        let sm =
+            extract_state_machine_transitions(motion_cand, Path::new(&motion_cand.var.file_path))
+                .expect("extract MotionStage transitions");
+
+        for st in [
+            "STAGE_UNKNOWN",
+            "STAGE_0",
+            "STAGE_1",
+            "STAGE_2",
+            "SYSTEM FAULT",
+        ] {
+            assert!(
+                sm.states.contains(&st.to_string()),
+                "Missing state {} in {:?}",
+                st,
+                sm.states
+            );
+        }
+
+        assert!(sm
+            .transitions
+            .iter()
+            .any(|t| t.from == "STAGE_0" && t.to == "STAGE_1" && t.label == "CMD: NEXT"));
+        assert!(sm
+            .transitions
+            .iter()
+            .any(|t| t.from == "STAGE_1" && t.to == "STAGE_2" && t.label == "CMD: NEXT"));
+        assert!(sm
+            .transitions
+            .iter()
+            .any(|t| t.from == "STAGE_2" && t.to == "STAGE_0" && t.label == "CMD: NEXT"));
+        assert!(sm
+            .transitions
+            .iter()
+            .any(|t| t.from == "STAGE_UNKNOWN" && t.to == "STAGE_0" && t.label == "CMD: ZERO"));
+        assert!(sm
+            .transitions
+            .iter()
+            .any(|t| t.from == "STAGE_1" && t.to == "STAGE_0" && t.label == "CMD: ZERO"));
+        assert!(sm
+            .transitions
+            .iter()
+            .any(|t| t.from == "STAGE_2" && t.to == "STAGE_0" && t.label == "CMD: ZERO"));
+
+        for reason in ["SWITCH CONFLICT", "SWITCH STUCK", "SKEW", "TIMEOUT"] {
+            assert!(
+                sm.transitions
+                    .iter()
+                    .any(|t| t.to == "SYSTEM FAULT" && t.is_fault && t.label == reason),
+                "Missing fault transition {:?} in {:?}",
+                reason,
+                sm.transitions
+            );
+        }
+
+        let layout = compute_state_machine_layout(&sm);
+        assert!(layout.nodes.get("STAGE_0").is_some_and(|n| n.is_initial));
+        assert!(layout.nodes.get("SYSTEM FAULT").is_some_and(|n| n.is_fault));
+        for st in [
+            "STAGE_UNKNOWN",
+            "STAGE_0",
+            "STAGE_1",
+            "STAGE_2",
+            "SYSTEM FAULT",
+        ] {
+            let nl = layout.nodes.get(st).expect("node layout must exist");
+            assert!(nl.x.is_finite() && nl.y.is_finite());
+        }
     }
 }
