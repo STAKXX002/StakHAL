@@ -7,6 +7,26 @@ use super::builder::infer_cluster_name;
 use super::model::*;
 use super::transition::is_fault_state;
 
+fn select_entry_hub(
+    hub_nodes: &HashSet<String>,
+    initial_name: &str,
+    op_out_degrees: &HashMap<String, usize>,
+) -> String {
+    if hub_nodes.contains(initial_name) {
+        initial_name.to_string()
+    } else {
+        hub_nodes
+            .iter()
+            .max_by(|a, b| {
+                let deg_a = op_out_degrees.get(*a).copied().unwrap_or(0);
+                let deg_b = op_out_degrees.get(*b).copied().unwrap_or(0);
+                deg_a.cmp(&deg_b).then_with(|| b.cmp(a))
+            })
+            .cloned()
+            .unwrap_or_else(|| initial_name.to_string())
+    }
+}
+
 /// Compute layered node-link graph layout with hub-anchored swimlanes.
 pub fn compute_state_machine_layout(sm: &AppStateMachine) -> StateMachineLayout {
     let node_width = 175.0;
@@ -105,15 +125,7 @@ pub fn compute_state_machine_layout(sm: &AppStateMachine) -> StateMachineLayout 
     }
 
     // Designate entry hub: initial state if present, else hub with highest operational out-degree
-    let entry_hub = if hub_nodes.contains(initial_name) {
-        initial_name.to_string()
-    } else {
-        hub_nodes
-            .iter()
-            .max_by_key(|h| op_out_degrees.get(*h).copied().unwrap_or(0))
-            .cloned()
-            .unwrap_or_else(|| initial_name.to_string())
-    };
+    let entry_hub = select_entry_hub(&hub_nodes, initial_name, &op_out_degrees);
 
     let mut exit_hubs: Vec<String> = hub_nodes
         .iter()
@@ -839,5 +851,33 @@ pub fn compute_state_machine_layout(sm: &AppStateMachine) -> StateMachineLayout 
         lanes,
         width: total_width,
         height: total_height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hub_entry_tie_breaker_determinism_64_runs() {
+        let mut op_out_degrees = HashMap::new();
+        op_out_degrees.insert("HUB_ZETA".to_string(), 4);
+        op_out_degrees.insert("HUB_ALPHA".to_string(), 4);
+        op_out_degrees.insert("HUB_MID".to_string(), 4);
+        op_out_degrees.insert("HUB_LOW".to_string(), 1);
+
+        let hubs: HashSet<String> = ["HUB_ZETA", "HUB_ALPHA", "HUB_MID", "HUB_LOW"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        let baseline = select_entry_hub(&hubs, "MISSING_INITIAL", &op_out_degrees);
+        assert_eq!(baseline, "HUB_ALPHA");
+
+        for run in 1..64 {
+            let iter_hubs: HashSet<String> = hubs.iter().cloned().collect();
+            let chosen = select_entry_hub(&iter_hubs, "MISSING_INITIAL", &op_out_degrees);
+            assert_eq!(chosen, baseline, "Entry hub selection drifted on run {run}");
+        }
     }
 }
