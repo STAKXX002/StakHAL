@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -42,7 +42,7 @@ pub fn discover_state_machines_in_file(
         return Ok(Vec::new());
     }
 
-    let enum_map: HashMap<String, EnumDefinition> =
+    let enum_map: BTreeMap<String, EnumDefinition> =
         enums.into_iter().map(|e| (e.name.clone(), e)).collect();
 
     // 2. Find variables declared with enum types
@@ -189,7 +189,7 @@ pub fn discover_state_machines_in_project(
         return Ok(Vec::new());
     }
 
-    let enum_map: HashMap<String, EnumDefinition> =
+    let enum_map: BTreeMap<String, EnumDefinition> =
         enums.into_iter().map(|e| (e.name.clone(), e)).collect();
 
     let mut variables = Vec::new();
@@ -520,7 +520,7 @@ pub(crate) fn collect_variables(
     source_bytes: &[u8],
     file_path: &str,
     current_fn: Option<&str>,
-    known_enums: &HashMap<String, EnumDefinition>,
+    known_enums: &BTreeMap<String, EnumDefinition>,
     out: &mut Vec<TrackedVariable>,
 ) {
     if node.kind() == "function_definition" {
@@ -558,7 +558,7 @@ pub(crate) fn extract_declaration_variables(
     source_bytes: &[u8],
     file_path: &str,
     current_fn: Option<&str>,
-    known_enums: &HashMap<String, EnumDefinition>,
+    known_enums: &BTreeMap<String, EnumDefinition>,
     out: &mut Vec<TrackedVariable>,
 ) {
     let type_name = match extract_type_name(node, source_bytes) {
@@ -662,4 +662,93 @@ pub(crate) fn find_child_of_kind<'a>(node: Node<'a>, kind: &str) -> Option<Node<
         .children(&mut cursor)
         .find(|child| child.kind() == kind);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_discovery_enum_map_determinism_64_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inc = dir.path().join("Core/Inc");
+        let src = dir.path().join("Core/Src");
+        fs::create_dir_all(&inc).unwrap();
+        fs::create_dir_all(&src).unwrap();
+
+        fs::write(
+            inc.join("stages.h"),
+            r#"
+typedef enum { Z_IDLE = 0, Z_ACTIVE = 1 } ZetaStage;
+typedef enum { A_IDLE = 0, A_ACTIVE = 1 } AlphaStage;
+typedef enum { M_IDLE = 0, M_ACTIVE = 1 } MidStage;
+ZetaStage zeta_stage(void);
+AlphaStage alpha_stage(void);
+MidStage mid_stage(void);
+"#,
+        )
+        .unwrap();
+
+        let src_code = r#"
+#include "stages.h"
+typedef struct { ZetaStage from; ZetaStage to; } ZStep;
+typedef struct { AlphaStage from; AlphaStage to; } AStep;
+typedef struct { MidStage from; MidStage to; } MStep;
+static const ZStep z_tbl[] = { { Z_IDLE, Z_ACTIVE } };
+static const AStep a_tbl[] = { { A_IDLE, A_ACTIVE } };
+static const MStep m_tbl[] = { { M_IDLE, M_ACTIVE } };
+void step_z(void) { (void)z_tbl; }
+void step_a(void) { (void)a_tbl; }
+void step_m(void) { (void)m_tbl; }
+"#;
+        let single_file = src.join("single.c");
+        fs::write(
+            &single_file,
+            format!(
+                "{}\n{}\n",
+                fs::read_to_string(inc.join("stages.h")).unwrap(),
+                src_code
+            ),
+        )
+        .unwrap();
+
+        let main_c = src.join("main.c");
+        fs::write(&main_c, src_code).unwrap();
+
+        let baseline_file: Vec<String> = discover_state_machines_in_file(&single_file)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.enum_def.name)
+            .collect();
+        assert_eq!(baseline_file, vec!["AlphaStage", "MidStage", "ZetaStage"]);
+
+        let baseline_proj: Vec<String> = discover_state_machines_in_project(&main_c)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.enum_def.name)
+            .collect();
+        assert_eq!(baseline_proj, vec!["AlphaStage", "MidStage", "ZetaStage"]);
+
+        for run in 1..64 {
+            let file_names: Vec<String> = discover_state_machines_in_file(&single_file)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.enum_def.name)
+                .collect();
+            assert_eq!(
+                file_names, baseline_file,
+                "File discovery enum order drifted on run {run}"
+            );
+
+            let proj_names: Vec<String> = discover_state_machines_in_project(&main_c)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.enum_def.name)
+                .collect();
+            assert_eq!(
+                proj_names, baseline_proj,
+                "Project discovery enum order drifted on run {run}"
+            );
+        }
+    }
 }

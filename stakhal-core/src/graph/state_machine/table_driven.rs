@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -497,7 +497,7 @@ pub(crate) fn extract_table_driven_transitions(
     let mut fn_nodes = Vec::new();
     collect_functions(root, &mut fn_nodes);
 
-    let mut fn_to_tables: HashMap<String, Vec<String>> = HashMap::new();
+    let mut fn_to_tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut fn_early_exit_states: HashMap<String, HashSet<String>> = HashMap::new();
 
     for fn_node in &fn_nodes {
@@ -757,7 +757,7 @@ fn extract_query_equality_variants(
 fn resolve_table_command_triggers(
     src_dir: &Path,
     file_path: &Path,
-    fn_to_tables: &HashMap<String, Vec<String>>,
+    fn_to_tables: &BTreeMap<String, Vec<String>>,
 ) -> HashMap<String, String> {
     let mut trigger_to_cmd = HashMap::new();
     let mut other_c_files = Vec::new();
@@ -820,7 +820,7 @@ fn collect_called_table_triggers(
     node: Node,
     source_bytes: &[u8],
     cmd_name: &str,
-    fn_to_tables: &HashMap<String, Vec<String>>,
+    fn_to_tables: &BTreeMap<String, Vec<String>>,
     out: &mut HashMap<String, String>,
 ) {
     if node.kind() == "call_expression" {
@@ -857,5 +857,126 @@ fn collect_literal_fault_calls(
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         collect_literal_fault_calls(child, source_bytes, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::state_machine::model::TrackedVariable;
+
+    #[test]
+    fn test_table_driven_transitions_determinism_64_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_path = dir.path().join("motion.c");
+        let cmd_path = dir.path().join("commands.c");
+
+        let motion_src = r#"
+typedef enum { STAGE_0 = 0, STAGE_1, STAGE_2, STAGE_3 } MotionStage;
+typedef struct { MotionStage from; MotionStage to; } StepDef;
+static const StepDef zeta_tbl[] = { { STAGE_2, STAGE_3 } };
+static const StepDef alpha_tbl[] = { { STAGE_0, STAGE_1 } };
+static const StepDef mid_tbl[] = { { STAGE_1, STAGE_2 } };
+MotionStage motion_stage(void);
+void fn_zeta(void) { (void)zeta_tbl; }
+void fn_alpha(void) { (void)alpha_tbl; }
+void fn_mid(void) { (void)mid_tbl; }
+"#;
+        let cmd_src = r#"
+static void cmd_z(void) { fn_zeta(); }
+static void cmd_a(void) { fn_alpha(); }
+static void cmd_m(void) { fn_mid(); }
+typedef struct { const char *name; void (*fn)(void); } Command;
+static const Command commandTable[] = {
+    { "ZETA", cmd_z },
+    { "ALPHA", cmd_a },
+    { "MID", cmd_m },
+};
+"#;
+        fs::write(&src_path, motion_src).unwrap();
+        fs::write(&cmd_path, cmd_src).unwrap();
+
+        let candidate = StateMachineCandidate {
+            id: "MotionStage_fn".to_string(),
+            display_name: "MotionStage".to_string(),
+            enum_def: EnumDefinition {
+                name: "MotionStage".to_string(),
+                variants: vec![
+                    "STAGE_0".to_string(),
+                    "STAGE_1".to_string(),
+                    "STAGE_2".to_string(),
+                    "STAGE_3".to_string(),
+                ],
+                file_path: src_path.to_string_lossy().to_string(),
+                line: 2,
+            },
+            var: TrackedVariable {
+                name: "motion_stage".to_string(),
+                enum_type: "MotionStage".to_string(),
+                scope: VariableScope::Global,
+                initial_value: Some("STAGE_0".to_string()),
+                file_path: src_path.to_string_lossy().to_string(),
+                line: 7,
+            },
+        };
+
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c::language())
+            .expect("c grammar");
+        let tree = parser.parse(motion_src, None).expect("parse");
+
+        let mut baseline = Vec::new();
+        extract_table_driven_transitions(
+            tree.root_node(),
+            motion_src.as_bytes(),
+            &src_path,
+            &candidate,
+            &mut baseline,
+        );
+        let baseline_labels: Vec<(String, String, String)> = baseline
+            .iter()
+            .map(|t| (t.from.clone(), t.to.clone(), t.label.clone()))
+            .collect();
+        // Sorted by trigger_fn: fn_alpha -> fn_mid -> fn_zeta
+        assert_eq!(
+            baseline_labels,
+            vec![
+                (
+                    "STAGE_0".to_string(),
+                    "STAGE_1".to_string(),
+                    "CMD: ALPHA".to_string()
+                ),
+                (
+                    "STAGE_1".to_string(),
+                    "STAGE_2".to_string(),
+                    "CMD: MID".to_string()
+                ),
+                (
+                    "STAGE_2".to_string(),
+                    "STAGE_3".to_string(),
+                    "CMD: ZETA".to_string()
+                ),
+            ]
+        );
+
+        for run in 1..64 {
+            let mut got = Vec::new();
+            extract_table_driven_transitions(
+                tree.root_node(),
+                motion_src.as_bytes(),
+                &src_path,
+                &candidate,
+                &mut got,
+            );
+            let labels: Vec<(String, String, String)> = got
+                .iter()
+                .map(|t| (t.from.clone(), t.to.clone(), t.label.clone()))
+                .collect();
+            assert_eq!(
+                labels, baseline_labels,
+                "Table-driven transitions drifted on run {run}"
+            );
+        }
     }
 }
