@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -88,7 +88,7 @@ pub fn parse_ioc(path: &Path) -> Result<IocProject, IocParseError> {
 pub fn parse_ioc_str(source: &str) -> Result<IocProject, IocParseError> {
     let mut raw = HashMap::new();
     let mut raw_pins = Vec::new();
-    let mut peripherals_map: HashMap<String, PeripheralConfig> = HashMap::new();
+    let mut peripherals_map: BTreeMap<String, PeripheralConfig> = BTreeMap::new();
 
     for (line_idx, line) in source.lines().enumerate() {
         let line_num = line_idx + 1;
@@ -419,5 +419,47 @@ PA2.Mode=Asynchronous
             .find(|p| p.name == "USART2")
             .expect("USART2 not found");
         assert_eq!(usart2.mode.as_deref(), Some("Synchronous"));
+    }
+
+    #[test]
+    fn test_ioc_peripheral_order_determinism_64_runs() {
+        let fixture = r#"
+Mcu.Family=STM32F4
+Mcu.UserName=STM32F446RETx
+Mcu.IP0=NVIC
+Mcu.IP1=RCC
+Mcu.IP2=SYS
+Mcu.IP3=USART2
+Mcu.IP4=TIM3
+Mcu.IP5=IWDG
+Mcu.IP6=GPIO
+Mcu.IP7=ADC1
+USART2.Mode=Asynchronous
+TIM3.Prescaler=99
+IWDG.Prescaler=64
+ADC1.Resolution=12B
+"#;
+        let baseline: Vec<String> = parse_ioc_str(fixture)
+            .unwrap()
+            .peripherals
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        let mut expected_sorted = baseline.clone();
+        expected_sorted.sort();
+        assert_eq!(baseline, expected_sorted);
+
+        for run in 1..64 {
+            let names: Vec<String> = parse_ioc_str(fixture)
+                .unwrap()
+                .peripherals
+                .into_iter()
+                .map(|p| p.name)
+                .collect();
+            assert_eq!(
+                names, baseline,
+                "Peripheral order drifted on run {run}: expected {baseline:?}, got {names:?}"
+            );
+        }
     }
 }
