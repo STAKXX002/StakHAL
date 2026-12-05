@@ -77,12 +77,6 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
         let diff_preview =
             toolchain::traceability::generate_traceability_diff_preview_for_target(&main_c_path, &target);
 
-        let dialog = adw::MessageDialog::builder()
-            .heading("Enable Build Traceability")
-            .body("StakHAL can insert the build-info header include and boot banner printf into CubeMX user code regions in main.c.\n\nReview the exact changes below before applying:")
-            .transient_for(&widgets_trace.window)
-            .build();
-
         let preview_view = gtk4::TextView::builder()
             .editable(false)
             .cursor_visible(false)
@@ -101,50 +95,103 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
             .css_classes(vec!["card".to_string()])
             .build();
 
-        dialog.set_extra_child(Some(&preview_scrolled));
-
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("confirm", "Enable & Insert");
-        dialog.set_response_appearance("confirm", adw::ResponseAppearance::Suggested);
-
         let state_dlg = Rc::clone(&state_trace);
         let widgets_dlg = Rc::clone(&widgets_trace);
         let dir_clone = project_dir.clone();
         let main_c_clone = main_c_path.clone();
         let target_clone = target.clone();
 
-        dialog.connect_response(None, move |_, resp| {
-            if resp == "confirm" {
-                match toolchain::traceability::insert_traceability_into_source_for_target(
-                    &main_c_clone,
-                    &dir_clone,
-                    &target_clone,
-                ) {
-                    Ok(()) => {
-                        append_log_text(
-                            &widgets_dlg.build_log_view,
-                            &format!("[TRACEABILITY] Successfully inserted build info into {}", main_c_clone.display()),
-                        );
-                        widgets_dlg.toast_overlay.add_toast(
-                            adw::Toast::new("Build traceability enabled in main.c")
-                        );
-                        update_traceability_ui(&state_dlg, &widgets_dlg);
-                    }
-                    Err(err) => {
-                        append_log_text(
-                            &widgets_dlg.build_log_view,
-                            &format!("[TRACEABILITY ERROR] Failed to insert build info: {}", err),
-                        );
-                        widgets_dlg.toast_overlay.add_toast(
-                            adw::Toast::new(&format!("Error: {}", err))
-                        );
+        present_message_dialog(
+            &widgets_trace.window,
+            "Enable Build Traceability",
+            "StakHAL can insert the build-info header include and boot banner printf into CubeMX user code regions in main.c.\n\nReview the exact changes below before applying:",
+            Some(preview_scrolled.upcast_ref()),
+            &[
+                ("Cancel", gtk4::ResponseType::Cancel),
+                ("Enable & Insert", gtk4::ResponseType::Accept),
+            ],
+            Some(gtk4::ResponseType::Accept),
+            move |resp| {
+                if resp == gtk4::ResponseType::Accept {
+                    match toolchain::traceability::insert_traceability_into_source_for_target(
+                        &main_c_clone,
+                        &dir_clone,
+                        &target_clone,
+                    ) {
+                        Ok(()) => {
+                            append_log_text(
+                                &widgets_dlg.build_log_view,
+                                &format!(
+                                    "[TRACEABILITY] Successfully inserted build info into {}",
+                                    main_c_clone.display()
+                                ),
+                            );
+                            widgets_dlg.toast_overlay.add_toast(
+                                adw::Toast::new("Build traceability enabled in main.c"),
+                            );
+                            update_traceability_ui(&state_dlg, &widgets_dlg);
+                        }
+                        Err(err) => {
+                            append_log_text(
+                                &widgets_dlg.build_log_view,
+                                &format!("[TRACEABILITY ERROR] Failed to insert build info: {}", err),
+                            );
+                            widgets_dlg
+                                .toast_overlay
+                                .add_toast(adw::Toast::new(&format!("Error: {}", err)));
+                        }
                     }
                 }
-            }
-        });
-
-        dialog.present();
+            },
+        );
     });
+}
+
+// removed when features are lowered to the 22.04 baseline
+#[allow(deprecated)]
+fn present_message_dialog<F>(
+    parent: &adw::ApplicationWindow,
+    heading: &str,
+    body: &str,
+    extra_child: Option<&gtk4::Widget>,
+    responses: &[(&str, gtk4::ResponseType)],
+    suggested_response: Option<gtk4::ResponseType>,
+    on_response: F,
+) where
+    F: Fn(gtk4::ResponseType) + 'static,
+{
+    let dialog = gtk4::MessageDialog::builder()
+        .text(heading)
+        .secondary_text(body)
+        .buttons(gtk4::ButtonsType::None)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    if let Some(child) = extra_child {
+        if let Ok(area) = dialog.message_area().downcast::<gtk4::Box>() {
+            area.append(child);
+        }
+    }
+
+    for (label, response_id) in responses {
+        dialog.add_button(label, *response_id);
+    }
+
+    if let Some(suggested) = suggested_response {
+        if let Some(widget) = dialog.widget_for_response(suggested) {
+            widget.add_css_class("suggested-action");
+        }
+    }
+
+    // Keep the dialog alive until a response arrives, then destroy and release it.
+    let dialog_holder = Rc::new(RefCell::new(Some(dialog.clone())));
+    dialog.connect_response(move |d, resp| {
+        let _keep_alive = dialog_holder.borrow_mut().take();
+        d.destroy();
+        on_response(resp);
+    });
+    dialog.present();
 }
 
 fn finish_build_pipeline_idle(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
