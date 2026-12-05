@@ -1489,6 +1489,210 @@ mod tests {
         assert!(!state.borrow().build_trace.borrow().build_in_progress);
     }
 
+    fn make_active_test_hil_config() -> toolchain::hil_runner::HilConfig {
+        toolchain::hil_runner::HilConfig {
+            iterations: 3,
+            steps: vec![toolchain::hil_runner::HilStep::new(
+                "GO",
+                toolchain::hil_runner::StepGate::FixedDelayMs(50),
+                1000,
+            )],
+            ..toolchain::hil_runner::HilConfig::default()
+        }
+    }
+
+    #[test]
+    fn test_project_reload_stops_and_resets_active_hil_runner() {
+        let state = Rc::new(RefCell::new(AppState::default()));
+        let now = std::time::Instant::now();
+
+        {
+            let st = state.borrow();
+            let mut ser = st.serial.borrow_mut();
+            ser.hil_runner
+                .start(make_active_test_hil_config(), now)
+                .expect("start HIL runner");
+            ser.hil_tick_active = true;
+        }
+        assert_eq!(
+            state.borrow().serial.borrow().hil_runner.status(),
+            toolchain::hil_runner::HilStatus::Running
+        );
+
+        // Even while build_trace is borrowed, project reload stops & resets serial HIL runner
+        let bt_cell = Rc::clone(&state.borrow().build_trace);
+        let _bt_guard = bt_cell.borrow_mut();
+
+        let actions = state
+            .borrow()
+            .serial
+            .borrow_mut()
+            .stop_and_reset_hil(std::time::Instant::now());
+
+        assert!(
+            actions.iter().any(|a| matches!(
+                a,
+                toolchain::hil_runner::HilAction::SendEmergencyStop { .. }
+            )),
+            "Expected emergency stop action when stopping active HIL runner on project reload"
+        );
+        let st = state.borrow();
+        let ser = st.serial.borrow();
+        assert_eq!(
+            ser.hil_runner.status(),
+            toolchain::hil_runner::HilStatus::Idle
+        );
+        assert!(!ser.hil_tick_active);
+        assert!(ser.hil_runner.fault_reason().is_none());
+    }
+
+    #[test]
+    fn test_flash_preparation_stops_and_resets_active_hil_runner() {
+        let state = Rc::new(RefCell::new(AppState::default()));
+        let now = std::time::Instant::now();
+        let (tx_cmd, rx_cmd) = std::sync::mpsc::channel();
+
+        {
+            let st = state.borrow();
+            let mut ser = st.serial.borrow_mut();
+            ser.on_serial_connected(toolchain::serial::ActiveSerialSession {
+                port_name: "/dev/ttyACM0".to_string(),
+                baud_rate: 115200,
+                tx_cmd,
+            });
+            ser.hil_runner
+                .start(make_active_test_hil_config(), now)
+                .expect("start HIL runner");
+            ser.hil_tick_active = true;
+        }
+
+        // Before flashing: stop & reset HIL runner, then intentionally disconnect serial
+        let stop_actions = state
+            .borrow()
+            .serial
+            .borrow_mut()
+            .stop_and_reset_hil(std::time::Instant::now());
+        assert!(stop_actions.iter().any(|a| matches!(
+            a,
+            toolchain::hil_runner::HilAction::SendEmergencyStop { .. }
+        )));
+
+        {
+            let st = state.borrow();
+            let mut ser = st.serial.borrow_mut();
+            ser.begin_intentional_disconnect();
+        }
+        assert!(matches!(
+            rx_cmd.try_recv(),
+            Ok(toolchain::serial::SerialTxCommand::Disconnect)
+        ));
+
+        let (intentional, disconnect_actions) = state
+            .borrow()
+            .serial
+            .borrow_mut()
+            .finish_disconnect(std::time::Instant::now());
+        assert!(intentional);
+        assert!(disconnect_actions.is_empty());
+
+        let st = state.borrow();
+        let ser = st.serial.borrow();
+        assert_eq!(
+            ser.hil_runner.status(),
+            toolchain::hil_runner::HilStatus::Idle
+        );
+        assert!(!ser.is_serial_connected);
+        assert!(ser.hil_runner.fault_reason().is_none());
+    }
+
+    #[test]
+    fn test_intentional_serial_disconnect_does_not_fault_while_cable_unplug_faults() {
+        let now = std::time::Instant::now();
+
+        // Case A: User clicks Disconnect -> stopped cleanly, NOT Faulted
+        let state_intentional = Rc::new(RefCell::new(AppState::default()));
+        let (tx_cmd, rx_cmd) = std::sync::mpsc::channel();
+        {
+            let st = state_intentional.borrow();
+            let mut ser = st.serial.borrow_mut();
+            ser.on_serial_connected(toolchain::serial::ActiveSerialSession {
+                port_name: "/dev/ttyACM0".to_string(),
+                baud_rate: 115200,
+                tx_cmd,
+            });
+            ser.hil_runner
+                .start(make_active_test_hil_config(), now)
+                .expect("start HIL runner");
+            ser.hil_tick_active = true;
+            ser.begin_intentional_disconnect();
+        }
+        assert!(matches!(
+            rx_cmd.try_recv(),
+            Ok(toolchain::serial::SerialTxCommand::Disconnect)
+        ));
+
+        let (was_intentional, actions) = state_intentional
+            .borrow()
+            .serial
+            .borrow_mut()
+            .finish_disconnect(now);
+        assert!(was_intentional);
+        assert!(!actions.is_empty());
+        {
+            let st = state_intentional.borrow();
+            let ser = st.serial.borrow();
+            assert_eq!(
+                ser.hil_runner.status(),
+                toolchain::hil_runner::HilStatus::Stopped
+            );
+            assert!(ser.hil_runner.fault_reason().is_none());
+            assert!(!ser.hil_tick_active);
+            assert!(!ser.is_serial_connected);
+        }
+
+        // Case B: Cable unplugged (no begin_intentional_disconnect) -> Faulted with SerialDisconnected
+        let state_unplug = Rc::new(RefCell::new(AppState::default()));
+        let (tx_unplug, _rx_unplug) = std::sync::mpsc::channel();
+        {
+            let st = state_unplug.borrow();
+            let mut ser = st.serial.borrow_mut();
+            ser.on_serial_connected(toolchain::serial::ActiveSerialSession {
+                port_name: "/dev/ttyACM0".to_string(),
+                baud_rate: 115200,
+                tx_cmd: tx_unplug,
+            });
+            ser.hil_runner
+                .start(make_active_test_hil_config(), now)
+                .expect("start HIL runner");
+        }
+
+        let (was_intentional_unplug, unplug_actions) = state_unplug
+            .borrow()
+            .serial
+            .borrow_mut()
+            .finish_disconnect(now);
+        assert!(!was_intentional_unplug);
+        assert!(!unplug_actions.iter().any(|a| matches!(
+            a,
+            toolchain::hil_runner::HilAction::SendEmergencyStop { .. }
+        )));
+        assert!(unplug_actions
+            .iter()
+            .any(|a| matches!(a, toolchain::hil_runner::HilAction::LogMessage(_))));
+        {
+            let st = state_unplug.borrow();
+            let ser = st.serial.borrow();
+            assert_eq!(
+                ser.hil_runner.status(),
+                toolchain::hil_runner::HilStatus::Faulted
+            );
+            assert!(matches!(
+                ser.hil_runner.fault_reason(),
+                Some(toolchain::hil_runner::HilFaultReason::SerialDisconnected { .. })
+            ));
+        }
+    }
+
     #[test]
     fn test_successful_flash_serial_auto_reconnect_structural_independence() {
         let state = Rc::new(RefCell::new(AppState::default()));

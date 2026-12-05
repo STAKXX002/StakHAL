@@ -97,6 +97,7 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
     };
 
     save_app_config(&dir_path.display().to_string());
+    crate::ui::setup_serial::stop_and_reset_hil_runner(state, widgets);
 
     let build_sys = toolchain::builder::detect_build_system(&dir_path);
     let has_build_sys = build_sys.is_some();
@@ -154,6 +155,7 @@ pub fn apply_loaded_project(
     state: &Rc<RefCell<AppState>>,
     widgets: &Rc<AppWidgets>,
 ) {
+    crate::ui::setup_serial::stop_and_reset_hil_runner(state, widgets);
     widgets
         .lbl_project_name
         .set_text(&format!("NAME: {}", project.meta.name));

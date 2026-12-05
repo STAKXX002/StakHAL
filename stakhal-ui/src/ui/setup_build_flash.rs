@@ -180,6 +180,10 @@ pub fn execute_build_pipeline(
     widgets.btn_enable_traceability.set_sensitive(false);
     update_build_status(&widgets.lbl_build_status, "BUILDING...", StatusKind::Active);
 
+    if flash_after_build {
+        crate::ui::setup_serial::stop_and_reset_hil_runner(state, widgets);
+    }
+
     let build_cmd_res = toolchain::builder::get_build_command(&build_sys, &dir);
     let (cmd, args, exec_dir) = match build_cmd_res {
         Ok(tuple) => tuple,
@@ -889,12 +893,15 @@ pub fn run_flash_stage(
         return;
     }
 
+    crate::ui::setup_serial::stop_and_reset_hil_runner(state, widgets);
+
     // Phase 5: Disconnect any active serial session prior to flashing to avoid USB port contention
     let was_serial_connected = state.borrow().serial.borrow().is_serial_connected;
     if was_serial_connected {
         let session = {
             let st = state.borrow();
             let mut ser = st.serial.borrow_mut();
+            ser.intentional_disconnect = true;
             ser.is_serial_connected = false;
             ser.serial_session.take()
         };

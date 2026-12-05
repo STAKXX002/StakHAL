@@ -37,6 +37,7 @@ pub struct SerialState {
     pub selected_serial_port: Option<String>,
     pub selected_serial_baud: u32,
     pub is_serial_connected: bool,
+    pub intentional_disconnect: bool,
     pub serial_session: Option<crate::toolchain::serial::ActiveSerialSession>,
     pub serial_command_history: Vec<String>,
     pub serial_history_index: Option<usize>,
@@ -53,6 +54,7 @@ impl Default for SerialState {
             selected_serial_port: None,
             selected_serial_baud: 115200,
             is_serial_connected: false,
+            intentional_disconnect: false,
             serial_session: None,
             serial_command_history: Vec::new(),
             serial_history_index: None,
@@ -60,6 +62,70 @@ impl Default for SerialState {
             hil_draft_steps: Vec::new(),
             hil_tick_active: false,
         }
+    }
+}
+
+impl SerialState {
+    /// Record an active serial session and clear any pending intentional-disconnect flag.
+    pub fn on_serial_connected(&mut self, session: crate::toolchain::serial::ActiveSerialSession) {
+        self.intentional_disconnect = false;
+        self.is_serial_connected = true;
+        self.serial_session = Some(session);
+    }
+
+    /// Initiate a user-requested or flash-triggered disconnect so trailing disconnect events
+    /// do not fault the HIL runner.
+    pub fn begin_intentional_disconnect(&mut self) {
+        self.intentional_disconnect = true;
+        if let Some(ref session) = self.serial_session {
+            session
+                .tx_cmd
+                .send(crate::toolchain::serial::SerialTxCommand::Disconnect)
+                .ok();
+        }
+    }
+
+    /// Handle transport disconnect, distinguishing intentional disconnects from cable unplug.
+    pub fn finish_disconnect(
+        &mut self,
+        now: std::time::Instant,
+    ) -> (bool, Vec<crate::toolchain::hil_runner::HilAction>) {
+        let intentional = std::mem::take(&mut self.intentional_disconnect);
+        self.is_serial_connected = false;
+        self.serial_session = None;
+
+        let actions = if intentional {
+            if self.hil_runner.status().is_active() {
+                self.hil_tick_active = false;
+                self.hil_runner.stop(now, false)
+            } else {
+                Vec::new()
+            }
+        } else if self.hil_runner.status() == crate::toolchain::hil_runner::HilStatus::Running {
+            self.hil_runner.handle_event(
+                crate::toolchain::hil_runner::HilEvent::SerialDisconnected,
+                now,
+            )
+        } else {
+            Vec::new()
+        };
+
+        (intentional, actions)
+    }
+
+    /// Stop an active HIL runner (sending emergency stop if active) and reset it to Idle.
+    pub fn stop_and_reset_hil(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Vec<crate::toolchain::hil_runner::HilAction> {
+        let actions = if self.hil_runner.status().is_active() {
+            self.hil_runner.stop(now, true)
+        } else {
+            Vec::new()
+        };
+        self.hil_runner.reset();
+        self.hil_tick_active = false;
+        actions
     }
 }
 

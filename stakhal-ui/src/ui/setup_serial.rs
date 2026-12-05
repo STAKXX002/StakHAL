@@ -213,11 +213,14 @@ pub fn attach_serial_rx_pump(
                         &widgets_timer.serial_scrolled,
                         &format!("\n[SERIAL ERROR] {}\n", err),
                     );
-                    feed_hil_event(
-                        toolchain::hil_runner::HilEvent::SerialError(err),
-                        &state_timer,
-                        &widgets_timer,
-                    );
+                    let intentional = state_timer.borrow().serial.borrow().intentional_disconnect;
+                    if !intentional {
+                        feed_hil_event(
+                            toolchain::hil_runner::HilEvent::SerialError(err),
+                            &state_timer,
+                            &widgets_timer,
+                        );
+                    }
                 }
                 crate::toolchain::serial::SerialRxEvent::Disconnected => {
                     append_serial_text(
@@ -225,18 +228,21 @@ pub fn attach_serial_rx_pump(
                         &widgets_timer.serial_scrolled,
                         "\n[SERIAL] Port disconnected.\n",
                     );
-                    feed_hil_event(
-                        toolchain::hil_runner::HilEvent::SerialDisconnected,
-                        &state_timer,
-                        &widgets_timer,
-                    );
-                    let has_ports = {
+                    let now = std::time::Instant::now();
+                    let (hil_actions, has_ports) = {
                         let st = state_timer.borrow();
                         let mut ser = st.serial.borrow_mut();
-                        ser.is_serial_connected = false;
-                        ser.serial_session = None;
-                        !ser.available_serial_ports.is_empty()
+                        let (_intentional, actions) = ser.finish_disconnect(now);
+                        (actions, !ser.available_serial_ports.is_empty())
                     };
+                    if !hil_actions.is_empty() {
+                        execute_hil_actions(hil_actions, &state_timer, &widgets_timer);
+                        crate::ui::serial_monitor::rebuild_hil_steps_list(
+                            &state_timer,
+                            &widgets_timer,
+                        );
+                        crate::ui::serial_monitor::refresh_hil_ui(&state_timer, &widgets_timer);
+                    }
                     widgets_timer.btn_connect_serial.set_label("Connect");
                     widgets_timer
                         .btn_connect_serial
@@ -272,6 +278,7 @@ pub fn auto_reconnect_serial_after_flash(state: &Rc<RefCell<AppState>>, widgets:
     let session = {
         let st = state.borrow();
         let mut ser = st.serial.borrow_mut();
+        ser.intentional_disconnect = true;
         ser.is_serial_connected = false;
         ser.serial_session.take()
     };
@@ -328,8 +335,7 @@ pub fn auto_reconnect_serial_after_flash(state: &Rc<RefCell<AppState>>, widgets:
                     {
                         let st = state_retry.borrow();
                         let mut ser = st.serial.borrow_mut();
-                        ser.is_serial_connected = true;
-                        ser.serial_session = Some(session);
+                        ser.on_serial_connected(session);
                     }
 
                     widgets_retry.btn_connect_serial.set_label("Disconnect");
@@ -412,13 +418,8 @@ pub fn toggle_serial_connection(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppW
 
     if is_connected {
         let st = state.borrow();
-        let ser = st.serial.borrow();
-        if let Some(ref session) = ser.serial_session {
-            session
-                .tx_cmd
-                .send(crate::toolchain::serial::SerialTxCommand::Disconnect)
-                .ok();
-        }
+        let mut ser = st.serial.borrow_mut();
+        ser.begin_intentional_disconnect();
     } else {
         let (port_name, baud_rate) = {
             let st = state.borrow();
@@ -447,8 +448,7 @@ pub fn toggle_serial_connection(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppW
                 {
                     let st = state.borrow();
                     let mut ser = st.serial.borrow_mut();
-                    ser.is_serial_connected = true;
-                    ser.serial_session = Some(session);
+                    ser.on_serial_connected(session);
                 }
 
                 widgets.btn_connect_serial.set_label("Disconnect");
@@ -752,6 +752,25 @@ pub fn execute_hil_actions(
                 );
             }
         }
+    }
+}
+
+/// Stops any active HIL runner, executes emitted shutdown actions, and resets the runner to Idle.
+pub fn stop_and_reset_hil_runner(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let now = std::time::Instant::now();
+    let (had_non_idle, actions) = {
+        let st = state.borrow();
+        let mut ser = st.serial.borrow_mut();
+        let non_idle = ser.hil_runner.status() != toolchain::hil_runner::HilStatus::Idle;
+        let actions = ser.stop_and_reset_hil(now);
+        (non_idle, actions)
+    };
+    if !actions.is_empty() {
+        execute_hil_actions(actions, state, widgets);
+    }
+    if had_non_idle {
+        crate::ui::serial_monitor::rebuild_hil_steps_list(state, widgets);
+        crate::ui::serial_monitor::refresh_hil_ui(state, widgets);
     }
 }
 

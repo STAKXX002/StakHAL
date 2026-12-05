@@ -560,6 +560,11 @@ impl HilRunner {
         actions
     }
 
+    /// Resets the HIL runner back to a clean [`HilStatus::Idle`] state.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
     /// Buffers raw UART text chunks and processes any completed lines immediately.
     pub fn push_serial_chunk(&mut self, chunk: &str, now: Instant) -> Vec<HilAction> {
         let lines = self.line_accumulator.push_chunk(chunk, now);
