@@ -50,8 +50,92 @@ chmod 644 "${STAGE_DIR}/usr/share/icons/hicolor/scalable/apps/stakhal.svg"
 cp "${REPO_ROOT}/LICENSE" "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/copyright"
 chmod 644 "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/copyright"
 
+# Resolve runtime Depends via dpkg-shlibdeps when available, enforcing the
+# minimum versions required by Cargo features (gtk4 v4_14, libadwaita v1_5,
+# sourceview5 v5_12) and serialport's libudev1 dependency.
+compute_deb_depends() {
+    local bin_path="$1"
+    local raw_deps=""
+
+    if command -v dpkg-shlibdeps >/dev/null 2>&1; then
+        local shlib_tmp
+        shlib_tmp="$(mktemp -d)"
+        mkdir -p "${shlib_tmp}/debian"
+        printf 'Source: %s\n\nPackage: %s\nArchitecture: %s\n' \
+            "${PKG_NAME}" "${PKG_NAME}" "${PKG_ARCH}" > "${shlib_tmp}/debian/control"
+        raw_deps="$(
+            cd "${shlib_tmp}" && \
+            dpkg-shlibdeps -O "${bin_path}" 2>/dev/null | sed -n 's/^shlibs:Depends=//p' || true
+        )"
+        rm -rf "${shlib_tmp}"
+    fi
+
+    if [ -z "${raw_deps}" ]; then
+        echo "libc6 (>= 2.34), libgtk-4-1 (>= 4.14.0), libadwaita-1-0 (>= 1.5.0), libgtksourceview-5-0 (>= 5.12.0), libudev1"
+        return 0
+    fi
+
+    local -a deps=()
+    local IFS=','
+    read -ra raw_items <<< "${raw_deps}"
+    local item
+    for item in "${raw_items[@]}"; do
+        item="${item#"${item%%[![:space:]]*}"}"
+        item="${item%"${item##*[![:space:]]}"}"
+        if [ -n "${item}" ]; then
+            deps+=("${item}")
+        fi
+    done
+
+    enforce_min_dep() {
+        local pkg="$1"
+        local min_ver="$2"
+        local i pkg_entry existing_ver
+        for i in "${!deps[@]}"; do
+            pkg_entry="${deps[$i]}"
+            if [[ "${pkg_entry}" == "${pkg}" || "${pkg_entry}" == "${pkg} "* ]]; then
+                if [ -n "${min_ver}" ]; then
+                    local ver_re='>=[[:space:]]*([^)[:space:]]+)'
+                    if [[ "${pkg_entry}" =~ ${ver_re} ]]; then
+                        existing_ver="${BASH_REMATCH[1]}"
+                        if command -v dpkg >/dev/null 2>&1 && \
+                           dpkg --compare-versions "${existing_ver}" lt "${min_ver}"; then
+                            deps[$i]="${pkg} (>= ${min_ver})"
+                        fi
+                    else
+                        deps[$i]="${pkg} (>= ${min_ver})"
+                    fi
+                fi
+                return 0
+            fi
+        done
+        if [ -n "${min_ver}" ]; then
+            deps+=("${pkg} (>= ${min_ver})")
+        else
+            deps+=("${pkg}")
+        fi
+    }
+
+    enforce_min_dep "libc6" "2.34"
+    enforce_min_dep "libgtk-4-1" "4.14.0"
+    enforce_min_dep "libadwaita-1-0" "1.5.0"
+    enforce_min_dep "libgtksourceview-5-0" "5.12.0"
+    enforce_min_dep "libudev1" ""
+
+    local out=""
+    for item in "${deps[@]}"; do
+        if [ -z "${out}" ]; then
+            out="${item}"
+        else
+            out="${out}, ${item}"
+        fi
+    done
+    echo "${out}"
+}
+
 # 6. Generate DEBIAN/control file
 INSTALLED_SIZE=$(du -sk "${STAGE_DIR}/usr" | cut -f1)
+DEB_DEPENDS="$(compute_deb_depends "${STAGE_DIR}/usr/bin/stakhal")"
 
 cat <<CONTROL > "${STAGE_DIR}/DEBIAN/control"
 Package: ${PKG_NAME}
@@ -61,7 +145,7 @@ Priority: optional
 Architecture: ${PKG_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: STAKXX002 <contact@stakhal.dev>
-Depends: libc6 (>= 2.34), libgtk-4-1 (>= 4.12.0), libadwaita-1-0 (>= 1.4.0)
+Depends: ${DEB_DEPENDS}
 Recommends: stlink-tools, cmake, ninja-build, fonts-jetbrains-mono, fonts-ibm-plex
 Suggests: gcc-arm-none-eabi, libnewlib-arm-none-eabi
 Description: Hardware Abstraction Inspector & Firmware Workbench for STM32
@@ -73,6 +157,7 @@ Description: Hardware Abstraction Inspector & Firmware Workbench for STM32
 CONTROL
 
 chmod 644 "${STAGE_DIR}/DEBIAN/control"
+chmod 755 "${STAGE_DIR}/DEBIAN"
 
 # 7. Post-install and Post-remove triggers (cache & desktop updates)
 cat <<'POSTINST' > "${STAGE_DIR}/DEBIAN/postinst"
