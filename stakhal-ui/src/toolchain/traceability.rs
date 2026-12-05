@@ -295,7 +295,7 @@ pub fn insert_traceability_into_source_for_target(
         return Err("USER CODE region '2' not found in main.c".to_string());
     }
 
-    // Step 1: Insert into "Includes" if not already present
+    // Step 1: Collect edits for both USER CODE regions from a single consistent scan
     let content = fs::read_to_string(main_c_path)
         .map_err(|e| format!("Failed to read {}: {}", main_c_path.display(), e))?;
 
@@ -304,38 +304,25 @@ pub fn insert_traceability_into_source_for_target(
         .find(|r| r.tag == "Includes")
         .expect("Includes region verified above");
 
+    let post_init_region = initial_regions
+        .iter()
+        .find(|r| r.tag == "2")
+        .expect("USER CODE 2 region verified above");
+
     let inc_content = &content[inc_region.byte_range.0..inc_region.byte_range.1];
-    if !inc_content.contains(&target.header_filename) {
+    let pending_inc = if !inc_content.contains(&target.header_filename) {
         let mut new_inc = inc_content.to_string();
         if new_inc.is_empty() || !new_inc.ends_with('\n') {
             new_inc.push('\n');
         }
         new_inc.push_str(&format!("{}\n", target.include_directive()));
+        Some(new_inc)
+    } else {
+        None
+    };
 
-        stakhal_core::source::writeback::write_region(main_c_path, inc_region, &new_inc)
-            .map_err(|e| format!("Failed to write to Includes region: {}", e))?;
-    }
-
-    // Step 2: Re-scan file since byte ranges have shifted after the first write
-    let fresh_regions = stakhal_core::source::marker_scan::scan_file(main_c_path).map_err(|e| {
-        format!(
-            "Failed to re-scan markers in {}: {}",
-            main_c_path.display(),
-            e
-        )
-    })?;
-
-    let post_init_region = fresh_regions
-        .iter()
-        .find(|r| r.tag == "2")
-        .ok_or_else(|| "USER CODE region '2' not found after re-scan".to_string())?;
-
-    let fresh_content = fs::read_to_string(main_c_path)
-        .map_err(|e| format!("Failed to re-read {}: {}", main_c_path.display(), e))?;
-
-    let post_init_content =
-        &fresh_content[post_init_region.byte_range.0..post_init_region.byte_range.1];
-    if !post_init_content.contains(&target.hash_macro) {
+    let post_init_content = &content[post_init_region.byte_range.0..post_init_region.byte_range.1];
+    let pending_post_init = if !post_init_content.contains(&target.hash_macro) {
         let indent = detect_region_indentation(post_init_content);
         let trailing_ws = post_init_content
             .chars()
@@ -354,13 +341,22 @@ pub fn insert_traceability_into_source_for_target(
             target.banner_printf_statement(),
             trailing_ws
         ));
+        Some(new_post_init)
+    } else {
+        None
+    };
 
-        stakhal_core::source::writeback::write_region(
-            main_c_path,
-            post_init_region,
-            &new_post_init,
-        )
-        .map_err(|e| format!("Failed to write to USER CODE 2 region: {}", e))?;
+    // Step 2: Apply all pending region edits in one atomic writeback
+    let mut edits: Vec<(&stakhal_core::source::marker_scan::UserRegion, &str)> = Vec::new();
+    if let Some(ref new_inc) = pending_inc {
+        edits.push((inc_region, new_inc.as_str()));
+    }
+    if let Some(ref new_post_init) = pending_post_init {
+        edits.push((post_init_region, new_post_init.as_str()));
+    }
+    if !edits.is_empty() {
+        stakhal_core::source::writeback::write_regions(main_c_path, &edits)
+            .map_err(|e| format!("Failed to write traceability regions: {}", e))?;
     }
 
     // Step 3: Ensure build info header and .gitignore entry exist

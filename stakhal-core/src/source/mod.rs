@@ -14,4 +14,4 @@ pub use pin_modules::{discover_module_files, is_infra_file, scan_pin_modules};
 pub use pv_extract::{extract_pv_declarations, PvDeclaration, PvExtractError};
 pub use render_model::{build_source_render_model, LineTier, RenderedLine};
 pub use usage_finder::{find_variable_usages, UsageSite};
-pub use writeback::{write_region, WritebackError};
+pub use writeback::{write_region, write_regions, WritebackError};
