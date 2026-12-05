@@ -91,8 +91,51 @@ pub fn enumerate_serial_ports() -> Vec<SerialPortInfo> {
     result
 }
 
-/// Connects to a serial port in a background worker thread.
-/// Processes incoming serial bytes, extracting full lines terminated by '\n' and flushing partial lines on timeout.
+/// Decode valid UTF-8 prefix from `bytes`.
+/// When `flush_incomplete` is false, valid-but-incomplete trailing UTF-8 bytes
+/// (`error_len() == None`) stay in `bytes` so the next chunk can complete the character.
+fn decode_utf8_chunk(bytes: &mut Vec<u8>, flush_incomplete: bool) -> String {
+    let mut out = String::new();
+    let mut offset = 0;
+
+    while offset < bytes.len() {
+        match std::str::from_utf8(&bytes[offset..]) {
+            Ok(valid) => {
+                out.push_str(valid);
+                offset = bytes.len();
+            }
+            Err(err) => {
+                let valid_end = offset + err.valid_up_to();
+                if valid_end > offset {
+                    let valid = std::str::from_utf8(&bytes[offset..valid_end])
+                        .expect("valid UTF-8 prefix up to valid_up_to");
+                    out.push_str(valid);
+                }
+                match err.error_len() {
+                    Some(bad_len) => {
+                        out.push('\u{FFFD}');
+                        offset = valid_end + bad_len;
+                    }
+                    None => {
+                        if flush_incomplete {
+                            out.push('\u{FFFD}');
+                            offset = bytes.len();
+                        } else {
+                            offset = valid_end;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    bytes.drain(..offset);
+    out
+}
+
+/// Processes incoming serial bytes, extracting full lines terminated by '\n' and flushing partial
+/// valid UTF-8 chunks on timeout while preserving incomplete trailing multi-byte sequences.
 pub fn process_incoming_bytes(
     byte_buffer: &mut Vec<u8>,
     new_bytes: &[u8],
@@ -103,17 +146,20 @@ pub fn process_incoming_bytes(
     byte_buffer.extend_from_slice(new_bytes);
 
     while let Some(nl_pos) = byte_buffer.iter().position(|&b| b == b'\n') {
-        let line_bytes: Vec<u8> = byte_buffer.drain(..=nl_pos).collect();
-        let raw = String::from_utf8_lossy(&line_bytes).to_string();
+        let mut line_bytes: Vec<u8> = byte_buffer.drain(..=nl_pos).collect();
+        let raw = decode_utf8_chunk(&mut line_bytes, true);
         let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
         emitted.push(normalized);
     }
 
     if is_timeout && !byte_buffer.is_empty() && elapsed_since_last >= Duration::from_millis(40) {
-        let raw = String::from_utf8_lossy(byte_buffer).to_string();
-        byte_buffer.clear();
-        let normalized = raw.replace("\r\n", "\n").replace('\r', "");
-        emitted.push(normalized);
+        let raw = decode_utf8_chunk(byte_buffer, false);
+        if !raw.is_empty() {
+            let normalized = raw.replace("\r\n", "\n").replace('\r', "");
+            if !normalized.is_empty() {
+                emitted.push(normalized);
+            }
+        }
     }
 
     emitted
@@ -277,6 +323,36 @@ mod tests {
         let lines2 = process_incoming_bytes(&mut buf, &[], true, Duration::from_millis(50));
         assert_eq!(lines2.len(), 1);
         assert_eq!(lines2[0], "STM32> ");
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn test_process_incoming_bytes_carries_partial_utf8_across_chunks() {
+        // 1. Split 2-byte UTF-8 sequence '°' (0xC2 0xB0) across two chunks with a timeout flush in between
+        let mut buf = Vec::new();
+        let lines1 =
+            process_incoming_bytes(&mut buf, b"Temp=25\xC2", true, Duration::from_millis(50));
+        assert_eq!(lines1, vec!["Temp=25"]);
+        assert_eq!(buf, vec![0xC2]);
+
+        let lines2 = process_incoming_bytes(&mut buf, b"\xB0C\r\n", false, Duration::ZERO);
+        assert_eq!(lines2, vec!["°C\n"]);
+        assert!(buf.is_empty());
+
+        // 2. Split 4-byte emoji '🦀' (0xF0 0x9F 0xA6 0x80) across two timeout flushes
+        let lines_emoji_1 =
+            process_incoming_bytes(&mut buf, b"\xF0\x9F", true, Duration::from_millis(50));
+        assert!(lines_emoji_1.is_empty());
+        assert_eq!(buf, vec![0xF0, 0x9F]);
+
+        let lines_emoji_2 =
+            process_incoming_bytes(&mut buf, b"\xA6\x80", true, Duration::from_millis(50));
+        assert_eq!(lines_emoji_2, vec!["🦀"]);
+        assert!(buf.is_empty());
+
+        // 3. Invalid UTF-8 byte followed by valid text emits replacement char rather than wedging
+        let lines_invalid = process_incoming_bytes(&mut buf, b"ok\xFFend\n", false, Duration::ZERO);
+        assert_eq!(lines_invalid, vec!["ok\u{FFFD}end\n"]);
         assert!(buf.is_empty());
     }
 }
