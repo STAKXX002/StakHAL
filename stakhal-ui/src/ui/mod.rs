@@ -12,8 +12,6 @@ pub mod tokens;
 pub mod verify_stroke;
 
 /// Load CSS rules into a provider using the GTK 4.6-compatible API.
-// removed when features are lowered to the 22.04 baseline
-#[allow(deprecated)]
 pub fn load_css(provider: &gtk4::CssProvider, css: &str) {
     provider.load_from_data(css);
 }

@@ -408,8 +408,6 @@ pub fn apply_loaded_project(
         .add_toast(adw::Toast::new("[OK] Project loaded successfully"));
 }
 
-// removed when features are lowered to the 22.04 baseline
-#[allow(deprecated)]
 fn open_select_folder_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
     let dialog = gtk4::FileChooserNative::builder()
         .title("Select STM32 Project Directory")

@@ -146,8 +146,6 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
     });
 }
 
-// removed when features are lowered to the 22.04 baseline
-#[allow(deprecated)]
 fn present_message_dialog<S, F>(
     parent: &adw::ApplicationWindow,
     heading: &str,
