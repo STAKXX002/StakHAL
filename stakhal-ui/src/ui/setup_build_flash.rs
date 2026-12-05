@@ -149,15 +149,16 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
 
 // removed when features are lowered to the 22.04 baseline
 #[allow(deprecated)]
-fn present_message_dialog<F>(
+fn present_message_dialog<S, F>(
     parent: &adw::ApplicationWindow,
     heading: &str,
     body: &str,
     extra_child: Option<&gtk4::Widget>,
-    responses: &[(&str, gtk4::ResponseType)],
+    responses: &[(S, gtk4::ResponseType)],
     suggested_response: Option<gtk4::ResponseType>,
     on_response: F,
 ) where
+    S: AsRef<str>,
     F: Fn(gtk4::ResponseType) + 'static,
 {
     let dialog = gtk4::MessageDialog::builder()
@@ -175,7 +176,7 @@ fn present_message_dialog<F>(
     }
 
     for (label, response_id) in responses {
-        dialog.add_button(label, *response_id);
+        dialog.add_button(label.as_ref(), *response_id);
     }
 
     if let Some(suggested) = suggested_response {
@@ -519,24 +520,36 @@ fn run_build_stage(
                                 StatusKind::Active,
                             );
 
-                            let dialog = adw::MessageDialog::builder()
-                                .heading("Multiple Build Artifacts Found")
-                                .body("Please select which binary to flash:")
-                                .transient_for(&widgets_timer.window)
-                                .build();
-                            for (idx, c) in candidates.iter().enumerate() {
-                                let name = c.file_name().unwrap_or_default().to_string_lossy();
-                                dialog.add_response(&idx.to_string(), &name);
-                            }
-                            dialog.add_response("cancel", "Cancel");
+                            let mut responses: Vec<(String, gtk4::ResponseType)> = candidates
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(idx, c)| {
+                                    u16::try_from(idx).ok().map(|id| {
+                                        let name = c
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned();
+                                        (name, gtk4::ResponseType::Other(id))
+                                    })
+                                })
+                                .collect();
+                            responses.push(("Cancel".to_string(), gtk4::ResponseType::Cancel));
+
                             let state_dlg = Rc::clone(&state_timer);
                             let widgets_dlg = Rc::clone(&widgets_timer);
                             let cand_clone = candidates.clone();
                             let dir_clone = dir_timer.clone();
-                            dialog.connect_response(None, move |_, resp| {
-                                if resp != "cancel" {
-                                    if let Ok(idx) = resp.parse::<usize>() {
-                                        if let Some(chosen) = cand_clone.get(idx) {
+                            present_message_dialog(
+                                &widgets_timer.window,
+                                "Multiple Build Artifacts Found",
+                                "Please select which binary to flash:",
+                                None,
+                                &responses,
+                                None,
+                                move |resp| {
+                                    if let gtk4::ResponseType::Other(idx) = resp {
+                                        if let Some(chosen) = cand_clone.get(idx as usize) {
                                             append_log_text(
                                                 &widgets_dlg.build_log_view,
                                                 &format!(
@@ -553,27 +566,18 @@ fn run_build_stage(
                                             return;
                                         }
                                     }
-                                }
-                                append_log_text(
-                                    &widgets_dlg.build_log_view,
-                                    "[ARTIFACT] Operation cancelled by user.",
-                                );
-                                update_build_status(
-                                    &widgets_dlg.lbl_build_status,
-                                    "CANCELLED",
-                                    StatusKind::Idle,
-                                );
-                                let has_build_system = {
-                                    let st = state_dlg.borrow();
-                                    let mut bt = st.build_trace.borrow_mut();
-                                    bt.build_in_progress = false;
-                                    bt.has_build_system
-                                };
-                                widgets_dlg.btn_build.set_sensitive(has_build_system);
-                                widgets_dlg.btn_build_flash.set_sensitive(has_build_system);
-                                update_traceability_ui(&state_dlg, &widgets_dlg);
-                            });
-                            dialog.present();
+                                    append_log_text(
+                                        &widgets_dlg.build_log_view,
+                                        "[ARTIFACT] Operation cancelled by user.",
+                                    );
+                                    update_build_status(
+                                        &widgets_dlg.lbl_build_status,
+                                        "CANCELLED",
+                                        StatusKind::Idle,
+                                    );
+                                    finish_build_pipeline_idle(&state_dlg, &widgets_dlg);
+                                },
+                            );
                         } else {
                             update_build_status(
                                 &widgets_timer.lbl_build_status,
