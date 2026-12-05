@@ -1,7 +1,6 @@
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use libadwaita::prelude::*;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -855,16 +854,16 @@ pub fn run_probe_detection_and_flash(
                     StatusKind::Active,
                 );
 
-                let dialog = adw::MessageDialog::builder()
-                    .heading("Multiple ST-Link Probes Detected")
-                    .body("Please select which ST-Link probe to flash:")
-                    .transient_for(&widgets.window)
-                    .build();
-
-                for (idx, p) in probes.iter().enumerate() {
-                    dialog.add_response(&idx.to_string(), &p.display_label());
-                }
-                dialog.add_response("cancel", "Cancel");
+                let mut responses: Vec<(String, gtk4::ResponseType)> = probes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, p)| {
+                        u16::try_from(idx)
+                            .ok()
+                            .map(|id| (p.display_label(), gtk4::ResponseType::Other(id)))
+                    })
+                    .collect();
+                responses.push(("Cancel".to_string(), gtk4::ResponseType::Cancel));
 
                 let state_dlg = Rc::clone(state);
                 let widgets_dlg = Rc::clone(widgets);
@@ -872,10 +871,16 @@ pub fn run_probe_detection_and_flash(
                 let artifact_clone = artifact.clone();
                 let dir_clone = project_dir.clone();
 
-                dialog.connect_response(None, move |_, resp| {
-                    if resp != "cancel" {
-                        if let Ok(idx) = resp.parse::<usize>() {
-                            if let Some(chosen) = probes_clone.get(idx) {
+                present_message_dialog(
+                    &widgets.window,
+                    "Multiple ST-Link Probes Detected",
+                    "Please select which ST-Link probe to flash:",
+                    None,
+                    &responses,
+                    None,
+                    move |resp| {
+                        if let gtk4::ResponseType::Other(idx) = resp {
+                            if let Some(chosen) = probes_clone.get(idx as usize) {
                                 append_log_text(
                                     &widgets_dlg.build_log_view,
                                     &format!("[PROBE] Selected target: {}", chosen.display_label()),
@@ -890,27 +895,18 @@ pub fn run_probe_detection_and_flash(
                                 return;
                             }
                         }
-                    }
-                    append_log_text(
-                        &widgets_dlg.build_log_view,
-                        "[PROBE] Flashing cancelled by user.",
-                    );
-                    update_build_status(
-                        &widgets_dlg.lbl_build_status,
-                        "CANCELLED",
-                        StatusKind::Idle,
-                    );
-                    let has_build_system = {
-                        let st = state_dlg.borrow();
-                        let mut bt = st.build_trace.borrow_mut();
-                        bt.build_in_progress = false;
-                        bt.has_build_system
-                    };
-                    widgets_dlg.btn_build.set_sensitive(has_build_system);
-                    widgets_dlg.btn_build_flash.set_sensitive(has_build_system);
-                    update_traceability_ui(&state_dlg, &widgets_dlg);
-                });
-                dialog.present();
+                        append_log_text(
+                            &widgets_dlg.build_log_view,
+                            "[PROBE] Flashing cancelled by user.",
+                        );
+                        update_build_status(
+                            &widgets_dlg.lbl_build_status,
+                            "CANCELLED",
+                            StatusKind::Idle,
+                        );
+                        finish_build_pipeline_idle(&state_dlg, &widgets_dlg);
+                    },
+                );
             }
         }
         Err(err) => {
