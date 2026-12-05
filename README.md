@@ -51,7 +51,7 @@
 
 ### Method 1: Debian Package (`.deb`) - Recommended
 
-**Minimum supported distro release**: **Ubuntu 24.04 LTS (Noble Numbat)** or **Debian 13 (Trixie)** and newer (or **Windows 11 via WSL2 / WSLg** running Ubuntu 24.04+). StakHAL requires runtime libraries matching its Cargo feature floors: `libgtk-4-1 (>= 4.14.0)`, `libadwaita-1-0 (>= 1.5.0)`, and `libudev1` (older releases such as Ubuntu 22.04 LTS and Debian 12 Bookworm ship older GTK4/Adwaita versions and are not supported). The package also recommends `stlink-tools`, `cmake`, and `ninja-build`, and suggests `gcc-arm-none-eabi`.
+**Minimum supported distro release**: **Ubuntu 22.04 LTS (Jammy Jellyfish)** and **Ubuntu 24.04 LTS (Noble Numbat)** (including **Windows 11 via WSL2 / WSLg** running Ubuntu 22.04 LTS or 24.04 LTS). StakHAL targets GTK >= 4.6 and libadwaita >= 1.1 (`gtk4` `v4_6`, `libadwaita` `v1_1`), requiring runtime libraries `libgtk-4-1 (>= 4.6.0)`, `libadwaita-1-0 (>= 1.1.0)`, and `libudev1` (note that `.deb` binaries built on newer hosts inherit that host's `libc6` floor, so packages targeting Ubuntu 22.04 LTS must be built on a 22.04 environment). The package also recommends `stlink-tools`, `cmake`, and `ninja-build`, and suggests `gcc-arm-none-eabi`.
 
 #### 1. Download & Install the Package
 Download the latest `stakhal_*.deb` from [GitHub Releases](https://github.com/STAKXX002/StakHAL/releases), then install with:
@@ -73,7 +73,7 @@ The output `.deb` package will be generated under `dist/stakhal_<version>_amd64.
 
 ### Method 2: Building from Source (Developer Setup)
 
-#### Ubuntu 24.04 LTS (Minimum Supported) / Debian 13+
+#### Ubuntu 22.04 LTS / Ubuntu 24.04 LTS
 
 ##### 1. System & GUI Dependencies
 ```bash
