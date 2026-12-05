@@ -294,22 +294,32 @@ pub fn convert_elf_to_bin(elf_path: &Path, bin_path: &Path) -> Result<(), String
         return Err("Neither 'arm-none-eabi-objcopy' nor 'objcopy' is found on PATH.".to_string());
     };
 
-    let status = Command::new(objcopy_tool)
+    let output = Command::new(objcopy_tool)
         .arg("-O")
         .arg("binary")
         .arg(elf_path)
         .arg(bin_path)
-        .status()
+        .output()
         .map_err(|e| format!("Failed to execute '{}': {}", objcopy_tool, e))?;
 
-    if status.success() && bin_path.is_file() {
+    if output.status.success() && bin_path.is_file() {
         Ok(())
     } else {
-        Err(format!(
-            "'{}' exited with error code {:?}",
-            objcopy_tool,
-            status.code()
-        ))
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if stderr.is_empty() {
+            Err(format!(
+                "'{}' exited with error code {:?}",
+                objcopy_tool,
+                output.status.code()
+            ))
+        } else {
+            Err(format!(
+                "'{}' failed ({:?}): {}",
+                objcopy_tool,
+                output.status.code(),
+                stderr
+            ))
+        }
     }
 }
 
@@ -349,8 +359,19 @@ pub fn resolve_artifact_for_build_system(
 
         // Check if target.elf exists, and convert it
         let expected_elf = build_dir.join(format!("{}.elf", target));
-        if expected_elf.is_file() && convert_elf_to_bin(&expected_elf, &expected_bin).is_ok() {
-            return ArtifactResolution::Exact(expected_bin);
+        if expected_elf.is_file() {
+            match convert_elf_to_bin(&expected_elf, &expected_bin) {
+                Ok(()) => return ArtifactResolution::Exact(expected_bin),
+                Err(err) => {
+                    eprintln!(
+                        "[ARTIFACT ERROR] Failed to convert {} to {}: {}",
+                        expected_elf.display(),
+                        expected_bin.display(),
+                        err
+                    );
+                    return ArtifactResolution::ConversionFailed(vec![(expected_elf, err)]);
+                }
+            }
         }
     }
 
@@ -367,16 +388,39 @@ pub fn resolve_artifact_for_build_system(
     if elf_candidates.len() == 1 {
         let elf = elf_candidates.into_iter().next().unwrap();
         let bin = elf.with_extension("bin");
-        if convert_elf_to_bin(&elf, &bin).is_ok() {
-            return ArtifactResolution::Exact(bin);
+        match convert_elf_to_bin(&elf, &bin) {
+            Ok(()) => return ArtifactResolution::Exact(bin),
+            Err(err) => {
+                eprintln!(
+                    "[ARTIFACT ERROR] Failed to convert {} to {}: {}",
+                    elf.display(),
+                    bin.display(),
+                    err
+                );
+                return ArtifactResolution::ConversionFailed(vec![(elf, err)]);
+            }
         }
     } else if elf_candidates.len() > 1 {
         let mut converted_bins = Vec::new();
+        let mut conversion_errors = Vec::new();
         for elf in &elf_candidates {
             let bin = elf.with_extension("bin");
-            if bin.is_file() || convert_elf_to_bin(elf, &bin).is_ok() {
+            if bin.is_file() {
+                converted_bins.push(bin);
+            } else if let Err(err) = convert_elf_to_bin(elf, &bin) {
+                eprintln!(
+                    "[ARTIFACT ERROR] Failed to convert {} to {}: {}",
+                    elf.display(),
+                    bin.display(),
+                    err
+                );
+                conversion_errors.push((elf.clone(), err));
+            } else {
                 converted_bins.push(bin);
             }
+        }
+        if !conversion_errors.is_empty() {
+            return ArtifactResolution::ConversionFailed(conversion_errors);
         }
         if !converted_bins.is_empty() {
             return ArtifactResolution::MultipleCandidates(converted_bins);
@@ -738,6 +782,70 @@ project(DockingFirmware C ASM)
         std::fs::create_dir_all(&build_dir).unwrap();
         std::fs::write(build_dir.join("build.ninja"), "").unwrap();
         assert!(get_cmake_configure_command(&build_sys, &temp_dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_resolve_artifact_reports_failed_elf_to_bin_conversion() {
+        let temp_dir = std::env::temp_dir().join("stakhal_test_elf_convert_failure");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let debug_dir = temp_dir.join("build").join("Debug");
+        std::fs::create_dir_all(&debug_dir).unwrap();
+
+        let elf_path = debug_dir.join("BrokenApp.elf");
+        std::fs::write(&elf_path, b"not a valid elf binary").unwrap();
+
+        let build_sys = BuildSystem::CMake {
+            cmake_file: temp_dir.join("CMakeLists.txt"),
+            build_dir: debug_dir.clone(),
+            target: Some("BrokenApp".to_string()),
+        };
+
+        match resolve_artifact_for_build_system(&temp_dir, &build_sys) {
+            ArtifactResolution::ConversionFailed(failures) => {
+                assert_eq!(failures.len(), 1);
+                assert_eq!(failures[0].0, elf_path);
+                assert!(
+                    !failures[0].1.is_empty(),
+                    "conversion error should include diagnostic message"
+                );
+            }
+            other => panic!("Expected ConversionFailed for invalid elf, got {:?}", other),
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_resolve_artifact_reports_multiple_failed_elf_conversions() {
+        let temp_dir = std::env::temp_dir().join("stakhal_test_multi_elf_convert_failure");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let debug_dir = temp_dir.join("build").join("Debug");
+        std::fs::create_dir_all(&debug_dir).unwrap();
+
+        let elf_a = debug_dir.join("Alpha.elf");
+        let elf_b = debug_dir.join("Beta.elf");
+        std::fs::write(&elf_a, b"not an elf a").unwrap();
+        std::fs::write(&elf_b, b"not an elf b").unwrap();
+
+        let build_sys = BuildSystem::CMake {
+            cmake_file: temp_dir.join("CMakeLists.txt"),
+            build_dir: debug_dir,
+            target: None,
+        };
+
+        match resolve_artifact_for_build_system(&temp_dir, &build_sys) {
+            ArtifactResolution::ConversionFailed(failures) => {
+                let paths: Vec<_> = failures.iter().map(|(p, _)| p.clone()).collect();
+                assert_eq!(paths, vec![elf_a, elf_b]);
+                assert!(failures.iter().all(|(_, msg)| !msg.is_empty()));
+            }
+            other => panic!(
+                "Expected ConversionFailed for invalid elfs, got {:?}",
+                other
+            ),
+        }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

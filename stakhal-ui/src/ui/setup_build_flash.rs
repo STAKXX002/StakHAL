@@ -549,24 +549,25 @@ fn run_build_stage(
                             update_traceability_ui(&state_timer, &widgets_timer);
                         }
                     }
+                    toolchain::makefile::ArtifactResolution::ConversionFailed(failures) => {
+                        for (elf_path, err) in &failures {
+                            append_log_text(
+                                &widgets_timer.build_log_view,
+                                &format!(
+                                    "[ERROR] Failed to convert {} to .bin: {}",
+                                    elf_path.display(),
+                                    err
+                                ),
+                            );
+                        }
+                        widgets_timer.toast_overlay.add_toast(adw::Toast::new(
+                            "[ERROR] Failed to convert .elf to .bin (see build log)",
+                        ));
+                        finish_build_with_error(&state_timer, &widgets_timer, "CONVERSION FAILED");
+                    }
                     toolchain::makefile::ArtifactResolution::NoneFound(expected) => {
                         append_log_text(&widgets_timer.build_log_view, &format!("[ERROR] Build succeeded but target .bin was not found. Expected: {}", expected.display()));
-                        update_build_status(
-                            &widgets_timer.lbl_build_status,
-                            "ARTIFACT MISSING",
-                            StatusKind::Error,
-                        );
-                        let has_build_system = {
-                            let st = state_timer.borrow();
-                            let mut bt = st.build_trace.borrow_mut();
-                            bt.build_in_progress = false;
-                            bt.has_build_system
-                        };
-                        widgets_timer.btn_build.set_sensitive(has_build_system);
-                        widgets_timer
-                            .btn_build_flash
-                            .set_sensitive(has_build_system);
-                        update_traceability_ui(&state_timer, &widgets_timer);
+                        finish_build_with_error(&state_timer, &widgets_timer, "ARTIFACT MISSING");
                     }
                 }
             } else {
@@ -585,22 +586,7 @@ fn run_build_stage(
                         cmd, code_str, action_type
                     ),
                 );
-                update_build_status(
-                    &widgets_timer.lbl_build_status,
-                    "BUILD FAILED",
-                    StatusKind::Error,
-                );
-                let has_build_system = {
-                    let st = state_timer.borrow();
-                    let mut bt = st.build_trace.borrow_mut();
-                    bt.build_in_progress = false;
-                    bt.has_build_system
-                };
-                widgets_timer.btn_build.set_sensitive(has_build_system);
-                widgets_timer
-                    .btn_build_flash
-                    .set_sensitive(has_build_system);
-                update_traceability_ui(&state_timer, &widgets_timer);
+                finish_build_with_error(&state_timer, &widgets_timer, "BUILD FAILED");
             }
 
             return glib::ControlFlow::Break;
@@ -608,6 +594,23 @@ fn run_build_stage(
 
         glib::ControlFlow::Continue
     });
+}
+
+fn finish_build_with_error(
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+    status_label: &str,
+) {
+    update_build_status(&widgets.lbl_build_status, status_label, StatusKind::Error);
+    let has_build_system = {
+        let st = state.borrow();
+        let mut bt = st.build_trace.borrow_mut();
+        bt.build_in_progress = false;
+        bt.has_build_system
+    };
+    widgets.btn_build.set_sensitive(has_build_system);
+    widgets.btn_build_flash.set_sensitive(has_build_system);
+    update_traceability_ui(state, widgets);
 }
 
 fn apply_traceability_status_to_label(

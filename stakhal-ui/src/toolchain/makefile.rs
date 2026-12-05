@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 pub enum ArtifactResolution {
     Exact(PathBuf),
     MultipleCandidates(Vec<PathBuf>),
+    ConversionFailed(Vec<(PathBuf, String)>),
     NoneFound(PathBuf),
 }
 
