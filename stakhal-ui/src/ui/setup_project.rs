@@ -1,4 +1,4 @@
-use gtk4::{gio, prelude::*};
+use gtk4::prelude::*;
 use libadwaita as adw;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -408,6 +408,33 @@ pub fn apply_loaded_project(
         .add_toast(adw::Toast::new("[OK] Project loaded successfully"));
 }
 
+// removed when features are lowered to the 22.04 baseline
+#[allow(deprecated)]
+fn open_select_folder_dialog(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let dialog = gtk4::FileChooserNative::builder()
+        .title("Select STM32 Project Directory")
+        .action(gtk4::FileChooserAction::SelectFolder)
+        .modal(true)
+        .transient_for(&widgets.window)
+        .build();
+
+    let state_dialog = Rc::clone(state);
+    let widgets_dialog = Rc::clone(widgets);
+    // Keep the native dialog alive until a response arrives, then release it.
+    let dialog_holder = Rc::new(RefCell::new(Some(dialog.clone())));
+    dialog.connect_response(move |d, resp| {
+        let _keep_alive = dialog_holder.borrow_mut().take();
+        if resp == gtk4::ResponseType::Accept {
+            if let Some(folder) = d.file() {
+                if let Some(path) = folder.path() {
+                    try_discover_folder(&path, &state_dialog, &widgets_dialog);
+                }
+            }
+        }
+    });
+    dialog.show();
+}
+
 pub fn setup_project_handlers(
     btn_browse: &gtk4::Button,
     state: &Rc<RefCell<AppState>>,
@@ -416,24 +443,7 @@ pub fn setup_project_handlers(
     let state_browse = Rc::clone(state);
     let widgets_browse = Rc::clone(widgets);
     btn_browse.connect_clicked(move |_| {
-        let dialog = gtk4::FileDialog::builder()
-            .title("Select STM32 Project Directory")
-            .build();
-
-        let state_dialog = Rc::clone(&state_browse);
-        let widgets_dialog = Rc::clone(&widgets_browse);
-
-        dialog.select_folder(
-            Some(&widgets_browse.window),
-            gio::Cancellable::NONE,
-            move |res| {
-                if let Ok(folder) = res {
-                    if let Some(path) = folder.path() {
-                        try_discover_folder(&path, &state_dialog, &widgets_dialog);
-                    }
-                }
-            },
-        );
+        open_select_folder_dialog(&state_browse, &widgets_browse);
     });
 
     let state_load = Rc::clone(state);
