@@ -60,7 +60,7 @@ cp "${REPO_ROOT}/LICENSE" "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/copyright"
 chmod 644 "${STAGE_DIR}/usr/share/doc/${PKG_NAME}/copyright"
 
 # Resolve runtime Depends via dpkg-shlibdeps when available, enforcing the
-# minimum versions required by Cargo features (gtk4 v4_14, libadwaita v1_5)
+# minimum versions required by Cargo features (gtk4 v4_6, libadwaita v1_1)
 # and serialport's libudev1 dependency.
 compute_deb_depends() {
     local bin_path="$1"
@@ -80,7 +80,7 @@ compute_deb_depends() {
     fi
 
     if [ -z "${raw_deps}" ]; then
-        echo "libc6 (>= 2.34), libgtk-4-1 (>= 4.14.0), libadwaita-1-0 (>= 1.5.0), libudev1"
+        echo "libc6, libgtk-4-1 (>= 4.6.0), libadwaita-1-0 (>= 1.1.0), libudev1"
         return 0
     fi
 
@@ -125,9 +125,8 @@ compute_deb_depends() {
         fi
     }
 
-    enforce_min_dep "libc6" "2.34"
-    enforce_min_dep "libgtk-4-1" "4.14.0"
-    enforce_min_dep "libadwaita-1-0" "1.5.0"
+    enforce_min_dep "libgtk-4-1" "4.6.0"
+    enforce_min_dep "libadwaita-1-0" "1.1.0"
     enforce_min_dep "libudev1" ""
 
     local out=""
