@@ -59,8 +59,9 @@ for rel in "${releases[@]}"; do
         -v "$stage":/w:ro \
         -e DEBIAN_FRONTEND=noninteractive \
         "$img" bash -euc '
+            echo "Depends: $(dpkg-deb -f /w/stakhal.deb Depends)"
             apt-get update -qq
-            apt-get install -y -qq /w/stakhal.deb
+            apt-get install -y /w/stakhal.deb
             missing=$(ldd /usr/bin/stakhal | grep "not found" || true)
             if [ -n "$missing" ]; then
                 echo "MISSING LIBS:"
