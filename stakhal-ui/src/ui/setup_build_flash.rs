@@ -46,11 +46,11 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
     let state_trace = Rc::clone(state);
     let widgets_trace = Rc::clone(widgets);
     widgets.btn_enable_traceability.connect_clicked(move |_| {
-        let (project_dir, main_c_path) = {
+        let (project_dir, main_c_path, target_override) = {
             let st = state_trace.borrow();
             let proj = st.project.borrow();
             match (&proj.project_dir, &proj.discovered_main_c) {
-                (Some(d), Some(m)) => (d.clone(), m.clone()),
+                (Some(d), Some(m)) => (d.clone(), m.clone(), proj.target_override.clone()),
                 _ => return,
             }
         };
@@ -62,14 +62,20 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
             return;
         }
 
-        if toolchain::traceability::is_traceability_enabled_in_source(&main_c_path) {
+        let target = toolchain::traceability::resolve_target_for_project_with_override(
+            &project_dir,
+            target_override.as_deref(),
+        );
+
+        if toolchain::traceability::is_traceability_enabled_in_source_for_target(&main_c_path, &target) {
             widgets_trace
                 .toast_overlay
                 .add_toast(adw::Toast::new("Build traceability is already enabled in main.c"));
             return;
         }
 
-        let diff_preview = toolchain::traceability::generate_traceability_diff_preview(&main_c_path);
+        let diff_preview =
+            toolchain::traceability::generate_traceability_diff_preview_for_target(&main_c_path, &target);
 
         let dialog = adw::MessageDialog::builder()
             .heading("Enable Build Traceability")
@@ -105,10 +111,15 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
         let widgets_dlg = Rc::clone(&widgets_trace);
         let dir_clone = project_dir.clone();
         let main_c_clone = main_c_path.clone();
+        let target_clone = target.clone();
 
         dialog.connect_response(None, move |_, resp| {
             if resp == "confirm" {
-                match toolchain::traceability::insert_traceability_into_source(&main_c_clone, &dir_clone) {
+                match toolchain::traceability::insert_traceability_into_source_for_target(
+                    &main_c_clone,
+                    &dir_clone,
+                    &target_clone,
+                ) {
                     Ok(()) => {
                         append_log_text(
                             &widgets_dlg.build_log_view,
@@ -321,13 +332,18 @@ fn run_build_stage(
     widgets: &Rc<AppWidgets>,
 ) {
     // Generate build-info header before invoking compiler
-    match toolchain::traceability::generate_build_info_header(&dir) {
+    let target_override = state.borrow().project.borrow().target_override.clone();
+    let target = toolchain::traceability::resolve_target_for_project_with_override(
+        &dir,
+        target_override.as_deref(),
+    );
+    match toolchain::traceability::generate_build_info_header_for_target(&dir, &target) {
         Ok(hash) => {
             append_log_text(
                 &widgets.build_log_view,
                 &format!(
-                    "[TRACE] Generated Core/Inc/stakhal_build_info.h (STAKHAL_BUILD_HASH: \"{}\")",
-                    hash
+                    "[TRACE] Generated Core/Inc/{} ({}: \"{}\")",
+                    target.header_filename, target.hash_macro, hash
                 ),
             );
         }
@@ -647,13 +663,14 @@ fn apply_traceability_status_to_label(
 }
 
 pub fn update_traceability_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
-    let (project_dir, main_c_path, build_in_progress, captured_hash) = {
+    let (project_dir, main_c_path, target_override, build_in_progress, captured_hash) = {
         let st = state.borrow();
         let proj = st.project.borrow();
         let bt = st.build_trace.borrow();
         (
             proj.project_dir.clone(),
             proj.discovered_main_c.clone(),
+            proj.target_override.clone(),
             bt.build_in_progress,
             bt.captured_build_hash.clone(),
         )
@@ -688,7 +705,13 @@ pub fn update_traceability_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWid
     match (project_dir, main_c_path) {
         (Some(dir), Some(main_c)) => {
             let is_git = toolchain::traceability::is_git_repository(&dir);
-            let is_enabled = toolchain::traceability::is_traceability_enabled_in_source(&main_c);
+            let target = toolchain::traceability::resolve_target_for_project_with_override(
+                &dir,
+                target_override.as_deref(),
+            );
+            let is_enabled = toolchain::traceability::is_traceability_enabled_in_source_for_target(
+                &main_c, &target,
+            );
 
             state
                 .borrow()

@@ -8,10 +8,7 @@ fn main() {
             stakhal_ui::cli::print_targets();
         }
         stakhal_ui::cli::CliAction::RunApp { target_override } => {
-            if let Some(ref tgt) = target_override {
-                std::env::set_var("STAKHAL_TARGET", tgt);
-            }
-            stakhal_ui::run();
+            stakhal_ui::run_with_target(target_override);
         }
     }
 }

@@ -126,10 +126,13 @@ pub fn ensure_gitignore_ignores_build_info(project_dir: &Path) -> Result<bool, s
     ensure_gitignore_ignores_build_info_for_target(project_dir, &target)
 }
 
-/// Resolve target definition for a given project directory.
-pub fn resolve_target_for_project(project_dir: &Path) -> stakhal_core::target::TargetDefinition {
-    if let Ok(target_str) = std::env::var("STAKHAL_TARGET") {
-        if let Some(target) = stakhal_core::target::TargetDefinition::from_name(&target_str) {
+/// Resolve target definition for a given project directory, honoring an explicit CLI override first.
+pub fn resolve_target_for_project_with_override(
+    project_dir: &Path,
+    target_override: Option<&str>,
+) -> stakhal_core::target::TargetDefinition {
+    if let Some(target_str) = target_override {
+        if let Some(target) = stakhal_core::target::TargetDefinition::from_name(target_str) {
             return target;
         }
     }
@@ -139,6 +142,11 @@ pub fn resolve_target_for_project(project_dir: &Path) -> stakhal_core::target::T
     }
 
     stakhal_core::target::TargetDefinition::legacy()
+}
+
+/// Resolve target definition for a given project directory without a CLI override.
+pub fn resolve_target_for_project(project_dir: &Path) -> stakhal_core::target::TargetDefinition {
+    resolve_target_for_project_with_override(project_dir, None)
 }
 
 fn resolve_target_for_source_file(main_c_path: &Path) -> stakhal_core::target::TargetDefinition {
@@ -1015,6 +1023,28 @@ int main(void)
 
         let gitignore = fs::read_to_string(temp_dir.join(".gitignore")).unwrap();
         assert!(gitignore.contains("Core/Inc/custom_build.h"));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_resolve_target_for_project_with_explicit_override() {
+        let temp_dir = std::env::temp_dir().join("stakhal_test_explicit_target_override");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let overridden = resolve_target_for_project_with_override(&temp_dir, Some("AA_NS_STM"));
+        assert_eq!(overridden.name, "AA_NS_STM");
+
+        let overridden_stm32 =
+            resolve_target_for_project_with_override(&temp_dir, Some("AA_NS_STM32"));
+        assert_eq!(overridden_stm32.name, "AA_NS_STM32");
+
+        let default_target = resolve_target_for_project_with_override(&temp_dir, None);
+        assert_eq!(
+            default_target.name,
+            stakhal_core::target::TargetDefinition::legacy().name
+        );
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

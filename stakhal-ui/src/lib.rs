@@ -182,6 +182,10 @@ use ui::main_panel::{build_main_panel, MainPanelWidgets};
 pub const APP_ID: &str = "com.stakhal.ui";
 
 pub fn run() {
+    run_with_target(None);
+}
+
+pub fn run_with_target(target_override: Option<String>) {
     // Default to OpenGL renderer for robust, lag-free hardware acceleration on WSLg & Wayland
     if std::env::var_os("GSK_RENDERER").is_none() {
         std::env::set_var("GSK_RENDERER", "gl");
@@ -192,7 +196,9 @@ pub fn run() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
-    app.connect_activate(build_ui);
+    app.connect_activate(move |app| {
+        build_ui_with_target(app, target_override.clone());
+    });
     app.run_with_args(&["stakhal-ui"]);
 }
 
@@ -1062,6 +1068,10 @@ pub fn setup_konami_key_controller(
 }
 
 pub fn build_ui(app: &adw::Application) {
+    build_ui_with_target(app, None);
+}
+
+pub fn build_ui_with_target(app: &adw::Application, target_override: Option<String>) {
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
 
     let css_provider = gtk4::CssProvider::new();
@@ -1188,6 +1198,7 @@ pub fn build_ui(app: &adw::Application) {
         .build();
 
     let state = Rc::new(RefCell::new(AppState::default()));
+    state.borrow().project.borrow_mut().target_override = target_override;
     let widgets = Rc::new(AppWidgets {
         window: window.clone(),
         stack: stack.clone(),

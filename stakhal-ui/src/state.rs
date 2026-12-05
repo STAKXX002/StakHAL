@@ -12,6 +12,7 @@ pub struct ProjectState {
     pub discovered_ioc: Option<PathBuf>,
     pub discovered_main_c: Option<PathBuf>,
     pub loaded_project: Option<Project>,
+    pub target_override: Option<String>,
 }
 
 /// Domain cell: compilation pipeline, flashing progress, and build traceability
