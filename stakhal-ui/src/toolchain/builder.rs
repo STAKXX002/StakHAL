@@ -521,22 +521,12 @@ project(DockingFirmware C ASM)
 
     #[test]
     fn test_detect_aa_ns_stm_port_if_present() {
-        let repo_var = match std::env::var("STAKHAL_TEST_AA_NS_STM_PORT") {
-            Ok(val) => val,
-            Err(_) => {
-                eprintln!(
-                    "skipping test_detect_aa_ns_stm_port_if_present: STAKHAL_TEST_AA_NS_STM_PORT not set or path missing"
-                );
-                return;
-            }
-        };
-        let repo_path = PathBuf::from(repo_var);
-        if !repo_path.is_dir() {
-            eprintln!(
-                "skipping test_detect_aa_ns_stm_port_if_present: STAKHAL_TEST_AA_NS_STM_PORT not set or path missing"
-            );
+        let Some(repo_path) = crate::test_support::require_external_dir(
+            "test_detect_aa_ns_stm_port_if_present",
+            "STAKHAL_TEST_AA_NS_STM_PORT",
+        ) else {
             return;
-        }
+        };
 
         let detected = detect_build_system(&repo_path);
         assert!(
@@ -559,41 +549,34 @@ project(DockingFirmware C ASM)
 
     #[test]
     fn test_build_command_aa_ns_stm_port_on_temp_copy_if_present() {
-        let repo_var = match std::env::var("STAKHAL_TEST_AA_NS_STM_PORT") {
-            Ok(val) => val,
-            Err(_) => {
-                eprintln!(
-                    "skipping test_build_command_aa_ns_stm_port_on_temp_copy_if_present: STAKHAL_TEST_AA_NS_STM_PORT not set or path missing"
-                );
-                return;
-            }
+        let test_name = "test_build_command_aa_ns_stm_port_on_temp_copy_if_present";
+        let Some(repo_path) =
+            crate::test_support::require_external_dir(test_name, "STAKHAL_TEST_AA_NS_STM_PORT")
+        else {
+            return;
         };
-        let repo_path = PathBuf::from(repo_var);
-        if !repo_path.is_dir() {
-            eprintln!(
-                "skipping test_build_command_aa_ns_stm_port_on_temp_copy_if_present: STAKHAL_TEST_AA_NS_STM_PORT not set or path missing"
-            );
+
+        if !crate::test_support::require_external_flag(
+            test_name,
+            "STAKHAL_TEST_CMAKE_CONFIGURE",
+            "1",
+        ) {
             return;
         }
 
-        if std::env::var("STAKHAL_TEST_CMAKE_CONFIGURE").as_deref() != Ok("1") {
-            eprintln!(
-                "skipping test_build_command_aa_ns_stm_port_on_temp_copy_if_present: STAKHAL_TEST_CMAKE_CONFIGURE!=1"
-            );
+        if !crate::test_support::require_external_tool(
+            test_name,
+            "cmake",
+            is_executable_on_path("cmake"),
+        ) {
             return;
         }
 
-        if !is_executable_on_path("cmake") {
-            eprintln!(
-                "skipping test_build_command_aa_ns_stm_port_on_temp_copy_if_present: cmake not on PATH"
-            );
-            return;
-        }
-
-        if !is_executable_on_path("ninja") {
-            eprintln!(
-                "skipping test_build_command_aa_ns_stm_port_on_temp_copy_if_present: ninja not on PATH"
-            );
+        if !crate::test_support::require_external_tool(
+            test_name,
+            "ninja",
+            is_executable_on_path("ninja"),
+        ) {
             return;
         }
 

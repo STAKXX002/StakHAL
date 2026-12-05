@@ -1,3 +1,5 @@
+mod common;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::channel;
@@ -98,12 +100,7 @@ fn make_test_app_and_state() -> (Rc<RefCell<AppState>>, Rc<AppWidgets>) {
 
 #[test]
 fn test_hil_panel_step_builder_and_fault_abort_flow() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping test: {}", err);
-        return;
-    }
-    if gdk::Display::default().is_none() {
-        eprintln!("GDK default display not available, skipping test");
+    if common::require_display("test_hil_panel_step_builder_and_fault_abort_flow").is_none() {
         return;
     }
     let _ = adw::init();

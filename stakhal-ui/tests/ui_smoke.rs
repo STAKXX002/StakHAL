@@ -1,4 +1,5 @@
-use gtk4::gdk;
+mod common;
+
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -6,12 +7,7 @@ use stakhal_ui::build_ui;
 
 #[test]
 fn test_ui_build_smoke() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping UI smoke test: {}", err);
-        return;
-    }
-    if gdk::Display::default().is_none() {
-        eprintln!("GDK default display not available, skipping UI smoke test");
+    if common::require_display("test_ui_build_smoke").is_none() {
         return;
     }
     let _ = adw::init();

@@ -1,4 +1,5 @@
-use gtk4::gdk;
+mod common;
+
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -8,12 +9,9 @@ use std::rc::Rc;
 
 #[test]
 fn test_stage_skin_swap_sets_force_light_color_scheme() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping color scheme test: {err}");
-        return;
-    }
-    let Some(display) = gdk::Display::default() else {
-        eprintln!("GDK default display not available, skipping color scheme test");
+    let Some(display) =
+        common::require_display("test_stage_skin_swap_sets_force_light_color_scheme")
+    else {
         return;
     };
     let _ = adw::init();

@@ -1,4 +1,5 @@
-use gtk4::gdk;
+mod common;
+
 use gtk4::glib;
 use gtk4::graphene;
 use gtk4::prelude::*;
@@ -16,12 +17,8 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping skin overlay widget test: {err}");
-        return;
-    }
-    let Some(display) = gdk::Display::default() else {
-        eprintln!("GDK default display not available, skipping skin overlay widget test");
+    let Some(display) = common::require_display("test_skin_overlay_widgets_and_thin_shimmer_strip")
+    else {
         return;
     };
     let _ = adw::init();

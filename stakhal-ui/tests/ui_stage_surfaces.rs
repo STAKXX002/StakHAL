@@ -1,5 +1,6 @@
+mod common;
+
 use gtk4::cairo;
-use gtk4::gdk;
 use gtk4::glib;
 use gtk4::gsk;
 use gtk4::prelude::*;
@@ -70,12 +71,9 @@ fn pump_for(duration: Duration) {
 
 #[test]
 fn test_stage_css_parses_cleanly_and_colors_adwaita_surfaces() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping stage surface test: {err}");
-        return;
-    }
-    let Some(display) = gdk::Display::default() else {
-        eprintln!("GDK default display not available, skipping stage surface test");
+    let Some(display) =
+        common::require_display("test_stage_css_parses_cleanly_and_colors_adwaita_surfaces")
+    else {
         return;
     };
     let _ = adw::init();

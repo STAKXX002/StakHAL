@@ -1,15 +1,11 @@
-use gtk4::gdk;
+mod common;
+
 use gtk4::prelude::*;
 use stakhal_ui::is_text_input_focused;
 
 #[test]
 fn test_is_text_input_focused_rules() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping text-input focus rule test: {err}");
-        return;
-    }
-    if gdk::Display::default().is_none() {
-        eprintln!("GDK default display not available, skipping text-input focus rule test");
+    if common::require_display("test_is_text_input_focused_rules").is_none() {
         return;
     }
 

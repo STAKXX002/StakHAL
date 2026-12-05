@@ -1,4 +1,5 @@
-use gtk4::gdk;
+mod common;
+
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -40,12 +41,9 @@ fn pump_for(duration: Duration) {
 
 #[test]
 fn test_canvas_hover_tick_settles_and_stops_cleanly_on_live_display() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping canvas hover tick test: {err}");
-        return;
-    }
-    if gdk::Display::default().is_none() {
-        eprintln!("GDK default display not available, skipping canvas hover tick test");
+    if common::require_display("test_canvas_hover_tick_settles_and_stops_cleanly_on_live_display")
+        .is_none()
+    {
         return;
     }
     let _ = adw::init();

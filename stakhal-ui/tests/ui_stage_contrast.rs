@@ -1,5 +1,6 @@
+mod common;
+
 use gtk4::cairo;
-use gtk4::gdk;
 use gtk4::glib;
 use gtk4::gsk;
 use gtk4::prelude::*;
@@ -229,12 +230,7 @@ fn assert_min_contrast(
 
 #[test]
 fn test_stage_rendered_wcag_contrast() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping stage contrast test: {err}");
-        return;
-    }
-    let Some(display) = gdk::Display::default() else {
-        eprintln!("GDK default display not available, skipping stage contrast test");
+    let Some(display) = common::require_display("test_stage_rendered_wcag_contrast") else {
         return;
     };
     let _ = adw::init();

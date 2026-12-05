@@ -1,16 +1,12 @@
-use gtk4::gdk;
+mod common;
+
 use gtk4::glib;
 use gtk4::prelude::*;
 use stakhal_ui::{apply_skin, ui};
 
 #[test]
 fn test_skin_swap_resolved_color() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping skin swap test: {err}");
-        return;
-    }
-    let Some(display) = gdk::Display::default() else {
-        eprintln!("GDK default display not available, skipping skin swap test");
+    let Some(display) = common::require_display("test_skin_swap_resolved_color") else {
         return;
     };
 

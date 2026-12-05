@@ -1,25 +1,13 @@
+mod common;
+
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 #[test]
 fn test_aa_ns_stm32_external() {
-    let test_dir = match std::env::var("STAKHAL_TEST_AA_NS_STM32") {
-        Ok(val) => {
-            let p = PathBuf::from(val);
-            if !p.is_dir() {
-                eprintln!(
-                    "skipping test_aa_ns_stm32_external: STAKHAL_TEST_AA_NS_STM32 not set or path missing"
-                );
-                return;
-            }
-            p
-        }
-        Err(_) => {
-            eprintln!(
-                "skipping test_aa_ns_stm32_external: STAKHAL_TEST_AA_NS_STM32 not set or path missing"
-            );
-            return;
-        }
+    let Some(test_dir) =
+        common::require_external_dir("test_aa_ns_stm32_external", "STAKHAL_TEST_AA_NS_STM32")
+    else {
+        return;
     };
 
     let ioc_path = test_dir.join("AA_STM.ioc");

@@ -1,3 +1,5 @@
+mod common;
+
 use stakhal_core::target::{detect_target_from_project_dir, TargetId};
 use std::fs;
 use std::path::Path;
@@ -56,22 +58,12 @@ fn test_detect_target_legacy_fixture() {
 
 #[test]
 fn test_detect_target_external_ref_if_present() {
-    let ref_var = match std::env::var("STAKHAL_TEST_AA_NS_STM32") {
-        Ok(val) => val,
-        Err(_) => {
-            eprintln!(
-                "skipping test_detect_target_external_ref_if_present: STAKHAL_TEST_AA_NS_STM32 not set or path missing"
-            );
-            return;
-        }
-    };
-    let ref_path = std::path::PathBuf::from(ref_var);
-    if !ref_path.is_dir() {
-        eprintln!(
-            "skipping test_detect_target_external_ref_if_present: STAKHAL_TEST_AA_NS_STM32 not set or path missing"
-        );
+    let Some(ref_path) = common::require_external_dir(
+        "test_detect_target_external_ref_if_present",
+        "STAKHAL_TEST_AA_NS_STM32",
+    ) else {
         return;
-    }
+    };
 
     let target =
         detect_target_from_project_dir(&ref_path).expect("Should detect AA_NS_STM32 for ref repo");

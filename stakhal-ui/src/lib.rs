@@ -1269,6 +1269,89 @@ pub(crate) fn clear_box_children(bx: &gtk4::Box) {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use gtk4::gdk;
+    use std::path::PathBuf;
+
+    pub(crate) fn require_display(test_name: &str) -> Option<gdk::Display> {
+        let require = std::env::var("STAKHAL_REQUIRE_DISPLAY").as_deref() == Ok("1");
+        if let Err(err) = gtk4::init() {
+            if !gtk4::is_initialized() {
+                let msg = format!("{test_name}: GTK display not available ({err})");
+                if require {
+                    panic!("STAKHAL_REQUIRE_DISPLAY=1: {msg}");
+                }
+                eprintln!("skipping {msg}");
+                return None;
+            }
+        }
+        match gdk::Display::default() {
+            Some(display) => Some(display),
+            None => {
+                let msg = format!("{test_name}: GDK default display not available");
+                if require {
+                    panic!("STAKHAL_REQUIRE_DISPLAY=1: {msg}");
+                }
+                eprintln!("skipping {msg}");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn require_external_dir(test_name: &str, env_var: &str) -> Option<PathBuf> {
+        let require = std::env::var("STAKHAL_REQUIRE_EXTERNAL").as_deref() == Ok("1");
+        match std::env::var(env_var) {
+            Ok(val) => {
+                let path = PathBuf::from(&val);
+                if path.is_dir() {
+                    return Some(path);
+                }
+                let msg = format!("{test_name}: {env_var} not set or path missing ({val})");
+                if require {
+                    panic!("STAKHAL_REQUIRE_EXTERNAL=1: {msg}");
+                }
+                eprintln!("skipping {msg}");
+                None
+            }
+            Err(_) => {
+                let msg = format!("{test_name}: {env_var} not set or path missing");
+                if require {
+                    panic!("STAKHAL_REQUIRE_EXTERNAL=1: {msg}");
+                }
+                eprintln!("skipping {msg}");
+                None
+            }
+        }
+    }
+
+    pub(crate) fn require_external_flag(test_name: &str, env_var: &str, expected: &str) -> bool {
+        let require = std::env::var("STAKHAL_REQUIRE_EXTERNAL").as_deref() == Ok("1");
+        if std::env::var(env_var).as_deref() == Ok(expected) {
+            return true;
+        }
+        let msg = format!("{test_name}: {env_var}!={expected}");
+        if require {
+            panic!("STAKHAL_REQUIRE_EXTERNAL=1: {msg}");
+        }
+        eprintln!("skipping {msg}");
+        false
+    }
+
+    pub(crate) fn require_external_tool(test_name: &str, tool: &str, available: bool) -> bool {
+        if available {
+            return true;
+        }
+        let require = std::env::var("STAKHAL_REQUIRE_EXTERNAL").as_deref() == Ok("1");
+        let msg = format!("{test_name}: {tool} not on PATH");
+        if require {
+            panic!("STAKHAL_REQUIRE_EXTERNAL=1: {msg}");
+        }
+        eprintln!("skipping {msg}");
+        false
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use stakhal_core::ir::schema::load_project;
@@ -1767,7 +1850,7 @@ mod tests {
 
     #[test]
     fn test_navigate_stack_duration_tuning() {
-        if gtk4::init().is_err() && !gtk4::is_initialized() {
+        if crate::test_support::require_display("test_navigate_stack_duration_tuning").is_none() {
             return;
         }
         let stack = gtk4::Stack::new();

@@ -1,4 +1,5 @@
-use gtk4::gdk;
+mod common;
+
 use gtk4::prelude::*;
 use libadwaita as adw;
 use stakhal_ui::state::{AppState, AppWidgets};
@@ -9,12 +10,7 @@ use std::rc::Rc;
 
 #[test]
 fn test_traceability_ui_state_and_button_sensitivity() {
-    if let Err(err) = gtk4::init() {
-        eprintln!("GTK display not available, skipping test: {}", err);
-        return;
-    }
-    if gdk::Display::default().is_none() {
-        eprintln!("GDK default display not available, skipping test");
+    if common::require_display("test_traceability_ui_state_and_button_sensitivity").is_none() {
         return;
     }
     let _ = adw::init();

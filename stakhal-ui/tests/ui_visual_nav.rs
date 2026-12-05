@@ -1,19 +1,13 @@
+mod common;
+
 use gtk4::prelude::*;
-use gtk4::{gdk, gio, glib};
+use gtk4::{gio, glib};
 use libadwaita as adw;
 use stakhal_ui::{build_ui, navigate_stack};
 
 #[test]
 fn test_visual_nav_transitions() {
-    if let Err(err) = gtk4::init() {
-        eprintln!(
-            "GTK display not available, skipping visual nav test: {}",
-            err
-        );
-        return;
-    }
-    if gdk::Display::default().is_none() {
-        eprintln!("GDK default display not available, skipping visual nav test");
+    if common::require_display("test_visual_nav_transitions").is_none() {
         return;
     }
     let _ = adw::init();
