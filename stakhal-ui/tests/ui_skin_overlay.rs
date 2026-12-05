@@ -390,11 +390,10 @@ fn test_skin_overlay_widgets_and_thin_shimmer_strip() {
         // (even if a heavily loaded CI VM finishes the 560 ms live clock in minimal ticks).
         if !observed_element_gradient_split {
             let probe_provider = gtk4::CssProvider::new();
-            probe_provider.load_from_string(&morph_frame_css(
-                &tokens::Palette::DEFAULT,
-                &tokens::Palette::STAGE,
-                0.45,
-            ));
+            stakhal_ui::ui::load_css(
+                &probe_provider,
+                &morph_frame_css(&tokens::Palette::DEFAULT, &tokens::Palette::STAGE, 0.45),
+            );
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &probe_provider,

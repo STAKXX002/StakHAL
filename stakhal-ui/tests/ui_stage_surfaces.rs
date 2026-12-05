@@ -88,14 +88,14 @@ fn test_stage_css_parses_cleanly_and_colors_adwaita_surfaces() {
         ));
     });
 
-    provider.load_from_string(&build_css(&ui::tokens::Palette::DEFAULT));
+    stakhal_ui::ui::load_css(&provider, &build_css(&ui::tokens::Palette::DEFAULT));
     assert!(
         parse_errors.borrow().is_empty(),
         "DEFAULT CSS parse errors: {:?}",
         parse_errors.borrow()
     );
 
-    provider.load_from_string(&build_css(&ui::tokens::Palette::STAGE));
+    stakhal_ui::ui::load_css(&provider, &build_css(&ui::tokens::Palette::STAGE));
     assert!(
         parse_errors.borrow().is_empty(),
         "STAGE CSS parse errors (including mix() and :root): {:?}",
