@@ -27,6 +27,21 @@ pub trait Target: Send + Sync {
     fn num_axes(&self) -> usize;
     fn serial_prefix(&self) -> &'static str;
     fn header_filename(&self) -> &'static str;
+    fn hash_macro(&self) -> &str;
+    fn printf_format(&self) -> &str;
+    fn gitignore_entry(&self) -> &str;
+}
+
+fn default_hash_macro() -> String {
+    "STAKHAL_BUILD_HASH".to_string()
+}
+
+fn default_printf_format() -> String {
+    "STAKHAL_BUILD: %s\\r\\n".to_string()
+}
+
+fn default_gitignore_entry() -> String {
+    "Core/Inc/stakhal_build_info.h".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +55,12 @@ pub struct TargetDefinition {
     pub num_axes: usize,
     pub serial_prefix: String,
     pub header_filename: String,
+    #[serde(default = "default_hash_macro")]
+    pub hash_macro: String,
+    #[serde(default = "default_printf_format")]
+    pub printf_format: String,
+    #[serde(default = "default_gitignore_entry")]
+    pub gitignore_entry: String,
 }
 
 impl Target for TargetDefinition {
@@ -87,6 +108,18 @@ impl Target for TargetDefinition {
     fn header_filename(&self) -> &'static str {
         "stakhal_build_info.h"
     }
+
+    fn hash_macro(&self) -> &str {
+        &self.hash_macro
+    }
+
+    fn printf_format(&self) -> &str {
+        &self.printf_format
+    }
+
+    fn gitignore_entry(&self) -> &str {
+        &self.gitignore_entry
+    }
 }
 
 impl TargetDefinition {
@@ -101,6 +134,9 @@ impl TargetDefinition {
             num_axes: 2,
             serial_prefix: "STAKHAL_BUILD:".to_string(),
             header_filename: "stakhal_build_info.h".to_string(),
+            hash_macro: default_hash_macro(),
+            printf_format: default_printf_format(),
+            gitignore_entry: default_gitignore_entry(),
         }
     }
 
@@ -115,7 +151,20 @@ impl TargetDefinition {
             num_axes: 4,
             serial_prefix: "AA_BUILD:".to_string(),
             header_filename: "stakhal_build_info.h".to_string(),
+            hash_macro: default_hash_macro(),
+            printf_format: default_printf_format(),
+            gitignore_entry: default_gitignore_entry(),
         }
+    }
+
+    /// Return the `#include` directive for this target's generated build-info header.
+    pub fn include_directive(&self) -> String {
+        format!("#include \"{}\"", self.header_filename)
+    }
+
+    /// Return the boot-banner `printf(...)` statement for this target.
+    pub fn banner_printf_statement(&self) -> String {
+        format!("printf(\"{}\", {});", self.printf_format, self.hash_macro)
     }
 
     /// Return all supported target definitions.
@@ -140,16 +189,16 @@ impl TargetDefinition {
                 "/* Generated automatically by StakHAL. Do not edit or commit. */\n\
                  #ifndef STAKHAL_BUILD_INFO_H\n\
                  #define STAKHAL_BUILD_INFO_H\n\n\
-                 #define STAKHAL_BUILD_HASH \"{}\"\n\n\
+                 #define {} \"{}\"\n\n\
                  #endif /* STAKHAL_BUILD_INFO_H */\n",
-                hash
+                self.hash_macro, hash
             ),
             TargetId::AaNsStm32 => format!(
                 "/* Generated automatically by StakHAL. Do not edit or commit. */\n\
                  #ifndef STAKHAL_BUILD_INFO_H\n\
                  #define STAKHAL_BUILD_INFO_H\n\n\
                  #define STAKHAL_TARGET_NAME \"{}\"\n\
-                 #define STAKHAL_BUILD_HASH \"{}\"\n\
+                 #define {} \"{}\"\n\
                  #define AA_BUILD_HASH \"{}\"\n\
                  #define STAKHAL_MCU_FAMILY \"{}\"\n\
                  #define STAKHAL_MCU_PART \"{}\"\n\
@@ -157,6 +206,7 @@ impl TargetDefinition {
                  #define STAKHAL_NUM_AXES {}\n\n\
                  #endif /* STAKHAL_BUILD_INFO_H */\n",
                 self.name,
+                self.hash_macro,
                 hash,
                 hash,
                 self.mcu_family,

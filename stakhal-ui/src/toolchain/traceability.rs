@@ -17,9 +17,12 @@ pub fn is_git_repository(project_dir: &Path) -> bool {
     }
 }
 
-/// Retrieve the current short commit hash, appending "-dirty" if the working tree has changes.
-/// Returns None if the directory is not inside a git repository or git fails.
-pub fn get_git_build_hash(project_dir: &Path) -> Option<String> {
+/// Retrieve the current short commit hash for the target, appending "-dirty" if the working
+/// tree has changes. Ignores untracked generated build-info header files to avoid self-dirtying.
+pub fn get_git_build_hash_for_target(
+    project_dir: &Path,
+    target: &stakhal_core::target::TargetDefinition,
+) -> Option<String> {
     if !is_git_repository(project_dir) {
         return None;
     }
@@ -53,10 +56,10 @@ pub fn get_git_build_hash(project_dir: &Path) -> Option<String> {
         .ok()?;
 
     let status_str = String::from_utf8_lossy(&status_output.stdout);
-    // Filter out stakhal_build_info.h itself if untracked to avoid self-dirtying
+    // Filter out the target's generated build-info header itself if untracked to avoid self-dirtying
     let is_dirty = status_str.lines().any(|line| {
         let trimmed = line.trim();
-        !trimmed.is_empty() && !trimmed.contains("stakhal_build_info.h")
+        !trimmed.is_empty() && !trimmed.contains(&target.header_filename)
     });
 
     if is_dirty {
@@ -64,6 +67,13 @@ pub fn get_git_build_hash(project_dir: &Path) -> Option<String> {
     } else {
         Some(hash)
     }
+}
+
+/// Retrieve the current short commit hash, appending "-dirty" if the working tree has changes.
+/// Returns None if the directory is not inside a git repository or git fails.
+pub fn get_git_build_hash(project_dir: &Path) -> Option<String> {
+    let target = resolve_target_for_project(project_dir);
+    get_git_build_hash_for_target(project_dir, &target)
 }
 
 /// Locate the include directory for the project (e.g. Core/Inc or Inc).
@@ -77,21 +87,22 @@ pub fn resolve_include_directory(project_dir: &Path) -> PathBuf {
     }
 }
 
-/// Ensure that Core/Inc/stakhal_build_info.h is present in the project's .gitignore.
-/// Returns Ok(true) if .gitignore was modified, Ok(false) if already present or no .gitignore.
-pub fn ensure_gitignore_ignores_build_info(project_dir: &Path) -> Result<bool, std::io::Error> {
+/// Ensure that `target.gitignore_entry` is present in the project's `.gitignore`.
+/// Returns Ok(true) if `.gitignore` was modified, Ok(false) if already present or no `.gitignore`.
+pub fn ensure_gitignore_ignores_build_info_for_target(
+    project_dir: &Path,
+    target: &stakhal_core::target::TargetDefinition,
+) -> Result<bool, std::io::Error> {
     let gitignore_path = project_dir.join(".gitignore");
     if !gitignore_path.is_file() {
         return Ok(false);
     }
 
+    let header_glob = format!("**/{}", target.header_filename);
     let content = fs::read_to_string(&gitignore_path)?;
     for line in content.lines() {
         let t = line.trim();
-        if t == "Core/Inc/stakhal_build_info.h"
-            || t == "stakhal_build_info.h"
-            || t == "**/stakhal_build_info.h"
-        {
+        if t == target.gitignore_entry || t == target.header_filename || t == header_glob {
             return Ok(false);
         }
     }
@@ -100,10 +111,19 @@ pub fn ensure_gitignore_ignores_build_info(project_dir: &Path) -> Result<bool, s
     if !new_content.ends_with('\n') && !new_content.is_empty() {
         new_content.push('\n');
     }
-    new_content
-        .push_str("\n# StakHAL build traceability (generated)\nCore/Inc/stakhal_build_info.h\n");
+    new_content.push_str(&format!(
+        "\n# StakHAL build traceability (generated)\n{}\n",
+        target.gitignore_entry
+    ));
     fs::write(&gitignore_path, new_content)?;
     Ok(true)
+}
+
+/// Ensure that the resolved target's build-info header is present in `.gitignore`.
+/// Returns Ok(true) if `.gitignore` was modified, Ok(false) if already present or no `.gitignore`.
+pub fn ensure_gitignore_ignores_build_info(project_dir: &Path) -> Result<bool, std::io::Error> {
+    let target = resolve_target_for_project(project_dir);
+    ensure_gitignore_ignores_build_info_for_target(project_dir, &target)
 }
 
 /// Resolve target definition for a given project directory.
@@ -121,12 +141,33 @@ pub fn resolve_target_for_project(project_dir: &Path) -> stakhal_core::target::T
     stakhal_core::target::TargetDefinition::legacy()
 }
 
+fn resolve_target_for_source_file(main_c_path: &Path) -> stakhal_core::target::TargetDefinition {
+    if let Some(parent) = main_c_path.parent() {
+        let project_root = if parent.file_name().is_some_and(|n| n == "Src") {
+            parent.parent().and_then(|p| {
+                if p.file_name().is_some_and(|n| n == "Core") {
+                    p.parent()
+                } else {
+                    Some(p)
+                }
+            })
+        } else {
+            Some(parent)
+        };
+        if let Some(dir) = project_root {
+            return resolve_target_for_project(dir);
+        }
+    }
+    stakhal_core::target::TargetDefinition::legacy()
+}
+
 /// Generate header file for a specific target definition.
 pub fn generate_build_info_header_for_target(
     project_dir: &Path,
     target: &stakhal_core::target::TargetDefinition,
 ) -> Result<String, std::io::Error> {
-    let hash = get_git_build_hash(project_dir).unwrap_or_else(|| "unknown".to_string());
+    let hash =
+        get_git_build_hash_for_target(project_dir, target).unwrap_or_else(|| "unknown".to_string());
 
     let inc_dir = resolve_include_directory(project_dir);
     fs::create_dir_all(&inc_dir)?;
@@ -137,12 +178,12 @@ pub fn generate_build_info_header_for_target(
     fs::write(&header_path, content)?;
 
     // Ensure .gitignore ignores the generated header if .gitignore exists
-    let _ = ensure_gitignore_ignores_build_info(project_dir);
+    let _ = ensure_gitignore_ignores_build_info_for_target(project_dir, target);
 
     Ok(hash)
 }
 
-/// Generate the stakhal_build_info.h header for the project.
+/// Generate the target's build-info header for the project.
 /// Overwrites the file if it already exists.
 /// Returns the build hash that was written into the header.
 pub fn generate_build_info_header(project_dir: &Path) -> Result<String, std::io::Error> {
@@ -150,22 +191,34 @@ pub fn generate_build_info_header(project_dir: &Path) -> Result<String, std::io:
     generate_build_info_header_for_target(project_dir, &target)
 }
 
-/// Check if build traceability symbols are already present in main.c.
-pub fn is_traceability_enabled_in_source(main_c_path: &Path) -> bool {
+/// Check if build traceability symbols for `target` are already present in `main_c_path`.
+pub fn is_traceability_enabled_in_source_for_target(
+    main_c_path: &Path,
+    target: &stakhal_core::target::TargetDefinition,
+) -> bool {
     if !main_c_path.is_file() {
         return false;
     }
     match fs::read_to_string(main_c_path) {
         Ok(content) => {
-            (content.contains("stakhal_build_info.h") && content.contains("STAKHAL_BUILD_HASH"))
+            (content.contains(&target.header_filename) && content.contains(&target.hash_macro))
                 || (content.contains("aa_build_info.h") && content.contains("AA_BUILD_HASH"))
         }
         Err(_) => false,
     }
 }
 
-/// Generate a diff preview showing what will be inserted into main.c.
-pub fn generate_traceability_diff_preview(main_c_path: &Path) -> String {
+/// Check if build traceability symbols are already present in main.c.
+pub fn is_traceability_enabled_in_source(main_c_path: &Path) -> bool {
+    let target = resolve_target_for_source_file(main_c_path);
+    is_traceability_enabled_in_source_for_target(main_c_path, &target)
+}
+
+/// Generate a diff preview showing what will be inserted into main.c for `target`.
+pub fn generate_traceability_diff_preview_for_target(
+    main_c_path: &Path,
+    target: &stakhal_core::target::TargetDefinition,
+) -> String {
     let filename = main_c_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -175,13 +228,21 @@ pub fn generate_traceability_diff_preview(main_c_path: &Path) -> String {
         "--- {file}\n\
          +++ {file}\n\n\
          /* USER CODE BEGIN Includes */\n\
-         +#include \"stakhal_build_info.h\"\n\
+         +{include_stmt}\n\
          /* USER CODE END Includes */\n\n\
          /* USER CODE BEGIN 2 */\n\
-         +  printf(\"STAKHAL_BUILD: %s\\r\\n\", STAKHAL_BUILD_HASH);\n\
+         +  {printf_stmt}\n\
          /* USER CODE END 2 */\n",
-        file = filename
+        file = filename,
+        include_stmt = target.include_directive(),
+        printf_stmt = target.banner_printf_statement(),
     )
+}
+
+/// Generate a diff preview showing what will be inserted into main.c.
+pub fn generate_traceability_diff_preview(main_c_path: &Path) -> String {
+    let target = resolve_target_for_source_file(main_c_path);
+    generate_traceability_diff_preview_for_target(main_c_path, &target)
 }
 
 fn detect_region_indentation(content: &str) -> &'static str {
@@ -199,17 +260,18 @@ fn detect_region_indentation(content: &str) -> &'static str {
     "  "
 }
 
-/// Insert build traceability #include and boot banner printf into main.c.
-pub fn insert_traceability_into_source(
+/// Insert build traceability #include and boot banner printf into main.c for `target`.
+pub fn insert_traceability_into_source_for_target(
     main_c_path: &Path,
     project_dir: &Path,
+    target: &stakhal_core::target::TargetDefinition,
 ) -> Result<(), String> {
     if !main_c_path.is_file() {
         return Err(format!("Source file not found: {}", main_c_path.display()));
     }
 
-    if is_traceability_enabled_in_source(main_c_path) {
-        let _ = generate_build_info_header(project_dir);
+    if is_traceability_enabled_in_source_for_target(main_c_path, target) {
+        let _ = generate_build_info_header_for_target(project_dir, target);
         return Ok(());
     }
 
@@ -243,12 +305,12 @@ pub fn insert_traceability_into_source(
         .expect("Includes region verified above");
 
     let inc_content = &content[inc_region.byte_range.0..inc_region.byte_range.1];
-    if !inc_content.contains("stakhal_build_info.h") {
+    if !inc_content.contains(&target.header_filename) {
         let mut new_inc = inc_content.to_string();
         if new_inc.is_empty() || !new_inc.ends_with('\n') {
             new_inc.push('\n');
         }
-        new_inc.push_str("#include \"stakhal_build_info.h\"\n");
+        new_inc.push_str(&format!("{}\n", target.include_directive()));
 
         stakhal_core::source::writeback::write_region(main_c_path, inc_region, &new_inc)
             .map_err(|e| format!("Failed to write to Includes region: {}", e))?;
@@ -273,7 +335,7 @@ pub fn insert_traceability_into_source(
 
     let post_init_content =
         &fresh_content[post_init_region.byte_range.0..post_init_region.byte_range.1];
-    if !post_init_content.contains("STAKHAL_BUILD_HASH") {
+    if !post_init_content.contains(&target.hash_macro) {
         let indent = detect_region_indentation(post_init_content);
         let trailing_ws = post_init_content
             .chars()
@@ -287,8 +349,10 @@ pub fn insert_traceability_into_source(
             new_post_init.push('\n');
         }
         new_post_init.push_str(&format!(
-            "{}printf(\"STAKHAL_BUILD: %s\\r\\n\", STAKHAL_BUILD_HASH);\n{}",
-            indent, trailing_ws
+            "{}{}\n{}",
+            indent,
+            target.banner_printf_statement(),
+            trailing_ws
         ));
 
         stakhal_core::source::writeback::write_region(
@@ -300,16 +364,25 @@ pub fn insert_traceability_into_source(
     }
 
     // Step 3: Ensure build info header and .gitignore entry exist
-    let _ = generate_build_info_header(project_dir);
+    let _ = generate_build_info_header_for_target(project_dir, target);
 
     Ok(())
 }
 
-/// Parse an incoming serial line for the build banner (STAKHAL_BUILD: or AA_BUILD:).
+/// Insert build traceability #include and boot banner printf into main.c.
+pub fn insert_traceability_into_source(
+    main_c_path: &Path,
+    project_dir: &Path,
+) -> Result<(), String> {
+    let target = resolve_target_for_project(project_dir);
+    insert_traceability_into_source_for_target(main_c_path, project_dir, &target)
+}
+
+/// Parse an incoming serial line for a registered target build banner prefix.
 /// Returns Some((hash, is_dirty)) if matched.
 pub fn parse_build_banner_line(line: &str) -> Option<(String, bool)> {
-    let tags = ["STAKHAL_BUILD:", "AA_BUILD:"];
-    for tag in &tags {
+    for target in stakhal_core::target::TargetDefinition::all() {
+        let tag = target.serial_prefix.as_str();
         if let Some(idx) = line.find(tag) {
             let after = &line[idx + tag.len()..];
             let hash = after
@@ -898,6 +971,54 @@ printf("BOOT\r\n");
                 hash: "0000000".to_string()
             }
         );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_traceability_reads_fields_from_target_definition() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "stakhal_test_custom_target_trace_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(temp_dir.join("Core/Src")).unwrap();
+        fs::create_dir_all(temp_dir.join("Core/Inc")).unwrap();
+        fs::write(temp_dir.join(".gitignore"), "build/\n").unwrap();
+
+        let mut custom_target = stakhal_core::target::TargetDefinition::legacy();
+        custom_target.header_filename = "custom_build.h".to_string();
+        custom_target.hash_macro = "CUSTOM_GIT_HASH".to_string();
+        custom_target.printf_format = "CUSTOM_TAG: %s\\r\\n".to_string();
+        custom_target.gitignore_entry = "Core/Inc/custom_build.h".to_string();
+
+        let main_c_path = temp_dir.join("Core/Src/main.c");
+        let initial_main_c = r#"/* USER CODE BEGIN Includes */
+#include <stdio.h>
+/* USER CODE END Includes */
+int main(void)
+{
+  /* USER CODE BEGIN 2 */
+  init();
+  /* USER CODE END 2 */
+}
+"#;
+        fs::write(&main_c_path, initial_main_c).unwrap();
+
+        let preview = generate_traceability_diff_preview_for_target(&main_c_path, &custom_target);
+        assert!(preview.contains("#include \"custom_build.h\""));
+        assert!(preview.contains("printf(\"CUSTOM_TAG: %s\\r\\n\", CUSTOM_GIT_HASH);"));
+
+        insert_traceability_into_source_for_target(&main_c_path, &temp_dir, &custom_target)
+            .expect("custom target insertion should succeed");
+
+        let updated_c = fs::read_to_string(&main_c_path).unwrap();
+        assert!(updated_c.contains("#include \"custom_build.h\""));
+        assert!(updated_c.contains("printf(\"CUSTOM_TAG: %s\\r\\n\", CUSTOM_GIT_HASH);"));
+        assert!(temp_dir.join("Core/Inc/custom_build.h").is_file());
+
+        let gitignore = fs::read_to_string(temp_dir.join(".gitignore")).unwrap();
+        assert!(gitignore.contains("Core/Inc/custom_build.h"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
