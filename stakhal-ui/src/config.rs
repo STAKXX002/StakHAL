@@ -66,7 +66,15 @@ impl AppConfig {
 }
 
 pub fn get_config_file_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(gtk4::glib::user_config_dir);
+    Some(config_dir.join("stakhal").join("last_project.json"))
+}
+
+fn get_legacy_config_file_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|val| !val.is_empty())?;
     Some(
         PathBuf::from(home)
             .join(".config")
@@ -75,16 +83,44 @@ pub fn get_config_file_path() -> Option<PathBuf> {
     )
 }
 
+fn read_validated_config(path: &std::path::Path) -> Option<AppConfig> {
+    let content = fs::read_to_string(path).ok()?;
+    let config = serde_json::from_str::<AppConfig>(&content).ok()?;
+    if config.validate().is_ok() {
+        Some(config)
+    } else {
+        None
+    }
+}
+
+fn write_config_to_path(path: &std::path::Path, config: &AppConfig) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(config) {
+        let _ = fs::write(path, json);
+    }
+}
+
 pub fn load_app_config() -> AppConfig {
-    if let Some(config_path) = get_config_file_path() {
-        if let Ok(content) = fs::read_to_string(config_path) {
-            if let Ok(config) = serde_json::from_str::<AppConfig>(&content) {
-                if config.validate().is_ok() {
-                    return config;
-                }
+    let Some(config_path) = get_config_file_path() else {
+        return AppConfig::default();
+    };
+
+    if config_path.exists() {
+        return read_validated_config(&config_path).unwrap_or_default();
+    }
+
+    if let Some(legacy_path) = get_legacy_config_file_path() {
+        if legacy_path != config_path && legacy_path.exists() {
+            if let Some(config) = read_validated_config(&legacy_path) {
+                // Migrate legacy config once so subsequent loads use the XDG path.
+                write_config_to_path(&config_path, &config);
+                return config;
             }
         }
     }
+
     AppConfig::default()
 }
 
@@ -94,16 +130,11 @@ pub fn save_app_config(dir: &str) {
 
 pub fn save_app_config_with_target(dir: &str, target: Option<String>) {
     if let Some(config_path) = get_config_file_path() {
-        if let Some(parent) = config_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let config = AppConfig {
             project_dir: Some(dir.to_string()),
             target,
         };
-        if let Ok(json) = serde_json::to_string_pretty(&config) {
-            let _ = fs::write(config_path, json);
-        }
+        write_config_to_path(&config_path, &config);
     }
 }
 
@@ -203,5 +234,147 @@ mod tests {
         assert_eq!(obj.len(), 2);
         assert!(obj.contains_key("project_dir"));
         assert!(obj.contains_key("target"));
+    }
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, val: Option<&std::path::Path>) -> Self {
+            let prev = std::env::var_os(key);
+            match val {
+                Some(path) => std::env::set_var(key, path),
+                None => std::env::remove_var(key),
+            }
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(val) => std::env::set_var(self.key, val),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    struct TestTempDir {
+        path: PathBuf,
+    }
+
+    impl TestTempDir {
+        fn new(prefix: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("stakhal_{prefix}_{}_{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn test_get_config_file_path_uses_xdg_config_home() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TestTempDir::new("cfg_xdg");
+        let xdg_dir = tmp.path().join("custom_xdg");
+        let home_dir = tmp.path().join("home_dir");
+        let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", Some(&xdg_dir));
+        let _home = EnvVarGuard::set("HOME", Some(&home_dir));
+
+        let resolved = get_config_file_path().expect("config path should resolve");
+        assert_eq!(resolved, xdg_dir.join("stakhal").join("last_project.json"));
+    }
+
+    #[test]
+    fn test_load_app_config_falls_back_to_legacy_once_then_uses_xdg() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TestTempDir::new("cfg_legacy_fallback");
+        let xdg_dir = tmp.path().join("xdg");
+        let home_dir = tmp.path().join("home");
+        let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", Some(&xdg_dir));
+        let _home = EnvVarGuard::set("HOME", Some(&home_dir));
+
+        let legacy_path = home_dir
+            .join(".config")
+            .join("stakhal")
+            .join("last_project.json");
+        fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        let legacy_cfg = AppConfig {
+            project_dir: Some("/legacy/project".to_string()),
+            target: Some("AA_NS_STM32".to_string()),
+        };
+        fs::write(
+            &legacy_path,
+            serde_json::to_string_pretty(&legacy_cfg).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load_app_config();
+        assert_eq!(loaded, legacy_cfg);
+
+        let xdg_path = xdg_dir.join("stakhal").join("last_project.json");
+        assert!(
+            xdg_path.is_file(),
+            "legacy config should be migrated to XDG config path on first read"
+        );
+
+        // Removing the legacy file must not affect subsequent reads from XDG.
+        fs::remove_file(&legacy_path).unwrap();
+        let reloaded = load_app_config();
+        assert_eq!(reloaded, legacy_cfg);
+    }
+
+    #[test]
+    fn test_load_app_config_prefers_existing_xdg_over_legacy() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TestTempDir::new("cfg_xdg_priority");
+        let xdg_dir = tmp.path().join("xdg");
+        let home_dir = tmp.path().join("home");
+        let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", Some(&xdg_dir));
+        let _home = EnvVarGuard::set("HOME", Some(&home_dir));
+
+        let legacy_path = home_dir
+            .join(".config")
+            .join("stakhal")
+            .join("last_project.json");
+        fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        let legacy_cfg = AppConfig {
+            project_dir: Some("/legacy/project".to_string()),
+            target: Some("AA_NS_STM".to_string()),
+        };
+        fs::write(
+            &legacy_path,
+            serde_json::to_string_pretty(&legacy_cfg).unwrap(),
+        )
+        .unwrap();
+
+        let xdg_path = xdg_dir.join("stakhal").join("last_project.json");
+        fs::create_dir_all(xdg_path.parent().unwrap()).unwrap();
+        let xdg_cfg = AppConfig {
+            project_dir: Some("/xdg/project".to_string()),
+            target: Some("AA_NS_STM32".to_string()),
+        };
+        fs::write(&xdg_path, serde_json::to_string_pretty(&xdg_cfg).unwrap()).unwrap();
+
+        let loaded = load_app_config();
+        assert_eq!(loaded, xdg_cfg);
     }
 }
