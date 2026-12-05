@@ -194,6 +194,39 @@ pub fn resolve_cmake_build_dir(project_dir: &Path) -> PathBuf {
     project_dir.join("build")
 }
 
+/// Return the `cmake` configure command `(cmd, args, cwd)` when a CMake project's build
+/// directory has not yet been configured, or `None` if already configured or not CMake.
+pub fn get_cmake_configure_command(
+    build_sys: &BuildSystem,
+    project_dir: &Path,
+) -> Option<(String, Vec<String>, PathBuf)> {
+    let BuildSystem::CMake { build_dir, .. } = build_sys else {
+        return None;
+    };
+    if !is_executable_on_path("cmake") {
+        return None;
+    }
+    if !project_dir.join("CMakeLists.txt").is_file()
+        || build_dir.join("build.ninja").is_file()
+        || build_dir.join("CMakeCache.txt").is_file()
+    {
+        return None;
+    }
+    if project_dir.join("CMakePresets.json").is_file() {
+        Some((
+            "cmake".to_string(),
+            vec!["--preset".to_string(), "Debug".to_string()],
+            project_dir.to_path_buf(),
+        ))
+    } else {
+        Some((
+            "cmake".to_string(),
+            vec!["-B".to_string(), build_dir.display().to_string()],
+            project_dir.to_path_buf(),
+        ))
+    }
+}
+
 /// Generate the executable command, args, and execution directory for the build.
 pub fn get_build_command(
     build_sys: &BuildSystem,
@@ -216,27 +249,6 @@ pub fn get_build_command(
         }
         BuildSystem::CMake { build_dir, .. } => {
             if is_executable_on_path("cmake") {
-                // If the build directory has not been configured yet (e.g. freshly cloned repo),
-                // automatically configure it first using preset or -B.
-                if project_dir.join("CMakeLists.txt").is_file()
-                    && !build_dir.join("build.ninja").is_file()
-                    && !build_dir.join("CMakeCache.txt").is_file()
-                {
-                    if project_dir.join("CMakePresets.json").is_file() {
-                        let _ = Command::new("cmake")
-                            .arg("--preset")
-                            .arg("Debug")
-                            .current_dir(project_dir)
-                            .output();
-                    } else {
-                        let _ = Command::new("cmake")
-                            .arg("-B")
-                            .arg(build_dir)
-                            .current_dir(project_dir)
-                            .output();
-                    }
-                }
-
                 let rel_or_abs = if let Ok(rel) = build_dir.strip_prefix(project_dir) {
                     rel.to_path_buf()
                 } else {
@@ -654,6 +666,17 @@ project(DockingFirmware C ASM)
             ),
         }
 
+        if live_cmake_configure {
+            let (cfg_cmd, cfg_args, cfg_dir) = get_cmake_configure_command(&build_sys, &temp_dir)
+                .expect("unconfigured CMake repo must produce configure command");
+            let status = std::process::Command::new(&cfg_cmd)
+                .args(&cfg_args)
+                .current_dir(&cfg_dir)
+                .status()
+                .expect("run cmake configure");
+            assert!(status.success(), "live cmake configure failed");
+        }
+
         let cmd_res = get_build_command(&build_sys, &temp_dir);
         assert!(
             cmd_res.is_ok(),
@@ -676,5 +699,46 @@ project(DockingFirmware C ASM)
         }
         assert_eq!(exec_dir, temp_dir);
         assert!(temp_dir.join("build/Debug/build.ninja").is_file());
+    }
+
+    #[test]
+    fn test_get_cmake_configure_command_states() {
+        if !is_executable_on_path("cmake") {
+            return;
+        }
+        let temp_dir =
+            std::env::temp_dir().join(format!("stakhal_test_cmake_cfg_cmd_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        std::fs::write(temp_dir.join("CMakeLists.txt"), "project(CfgTest)\n").unwrap();
+        let build_dir = temp_dir.join("build").join("Debug");
+
+        let build_sys = BuildSystem::CMake {
+            cmake_file: temp_dir.join("CMakeLists.txt"),
+            build_dir: build_dir.clone(),
+            target: Some("CfgTest".to_string()),
+        };
+
+        // Without CMakePresets.json -> uses `-B <build_dir>`
+        let (cmd, args, cwd) =
+            get_cmake_configure_command(&build_sys, &temp_dir).expect("expected -B configure");
+        assert_eq!(cmd, "cmake");
+        assert_eq!(args, vec!["-B", build_dir.to_string_lossy().as_ref()]);
+        assert_eq!(cwd, temp_dir);
+
+        // With CMakePresets.json -> uses `--preset Debug`
+        std::fs::write(temp_dir.join("CMakePresets.json"), "{}").unwrap();
+        let (cmd, args, cwd) =
+            get_cmake_configure_command(&build_sys, &temp_dir).expect("expected preset configure");
+        assert_eq!(cmd, "cmake");
+        assert_eq!(args, vec!["--preset", "Debug"]);
+        assert_eq!(cwd, temp_dir);
+
+        // Already configured -> None
+        std::fs::create_dir_all(&build_dir).unwrap();
+        std::fs::write(build_dir.join("build.ninja"), "").unwrap();
+        assert!(get_cmake_configure_command(&build_sys, &temp_dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

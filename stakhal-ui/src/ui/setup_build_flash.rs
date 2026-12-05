@@ -136,6 +136,18 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
     });
 }
 
+fn finish_build_pipeline_idle(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let has_build_system = {
+        let st = state.borrow();
+        let mut bt = st.build_trace.borrow_mut();
+        bt.build_in_progress = false;
+        bt.has_build_system
+    };
+    widgets.btn_build.set_sensitive(has_build_system);
+    widgets.btn_build_flash.set_sensitive(has_build_system);
+    update_traceability_ui(state, widgets);
+}
+
 pub fn execute_build_pipeline(
     flash_after_build: bool,
     state: &Rc<RefCell<AppState>>,
@@ -174,19 +186,136 @@ pub fn execute_build_pipeline(
         Err(err) => {
             append_log_text(&widgets.build_log_view, &format!("[ERROR] {}", err));
             update_build_status(&widgets.lbl_build_status, "BUILD FAILED", StatusKind::Error);
-            let has_build_system = {
-                let st = state.borrow();
-                let mut bt = st.build_trace.borrow_mut();
-                bt.build_in_progress = false;
-                bt.has_build_system
-            };
-            widgets.btn_build.set_sensitive(has_build_system);
-            widgets.btn_build_flash.set_sensitive(has_build_system);
-            update_traceability_ui(state, widgets);
+            finish_build_pipeline_idle(state, widgets);
             return;
         }
     };
 
+    // Run unconfigured CMake projects off the GTK main thread before invoking build.
+    if let Some((cfg_cmd, cfg_args, cfg_dir)) =
+        toolchain::builder::get_cmake_configure_command(&build_sys, &dir)
+    {
+        update_build_status(
+            &widgets.lbl_build_status,
+            "CONFIGURING...",
+            StatusKind::Active,
+        );
+        append_log_text(
+            &widgets.build_log_view,
+            "============================================================",
+        );
+        append_log_text(
+            &widgets.build_log_view,
+            &format!(
+                "[CONFIGURE] [{}] Running `{} {}` in {}",
+                build_sys.display_name(),
+                cfg_cmd,
+                cfg_args.join(" "),
+                cfg_dir.display()
+            ),
+        );
+        append_log_text(
+            &widgets.build_log_view,
+            "============================================================",
+        );
+
+        let rx = toolchain::runner::spawn_streaming_process(cfg_cmd.clone(), cfg_args, cfg_dir);
+
+        let state_timer = Rc::clone(state);
+        let widgets_timer = Rc::clone(widgets);
+        let dir_timer = dir.clone();
+        let build_sys_timer = build_sys.clone();
+
+        glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
+            let mut finished = None;
+            while let Ok(evt) = rx.try_recv() {
+                match evt {
+                    toolchain::runner::ProcessEvent::Line(line) => {
+                        append_log_text(&widgets_timer.build_log_view, &line);
+                    }
+                    toolchain::runner::ProcessEvent::Finished(success, code) => {
+                        finished = Some((success, code));
+                    }
+                    toolchain::runner::ProcessEvent::FailedToStart(err) => {
+                        append_log_text(&widgets_timer.build_log_view, &format!("[ERROR] {}", err));
+                    }
+                    _ => {}
+                }
+            }
+
+            if let Some((success, code)) = finished {
+                if success {
+                    append_log_text(
+                        &widgets_timer.build_log_view,
+                        &format!("\n[CONFIGURE SUCCESS] `{}` finished successfully.", cfg_cmd),
+                    );
+                    update_build_status(
+                        &widgets_timer.lbl_build_status,
+                        "BUILDING...",
+                        StatusKind::Active,
+                    );
+                    run_build_stage(
+                        cmd.clone(),
+                        args.clone(),
+                        exec_dir.clone(),
+                        dir_timer.clone(),
+                        build_sys_timer.clone(),
+                        flash_after_build,
+                        &state_timer,
+                        &widgets_timer,
+                    );
+                } else {
+                    let code_str = code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    append_log_text(
+                        &widgets_timer.build_log_view,
+                        &format!(
+                            "\n[CONFIGURE FAILED] {} exited with error code {}. Build halted.",
+                            cfg_cmd, code_str
+                        ),
+                    );
+                    update_build_status(
+                        &widgets_timer.lbl_build_status,
+                        "CONFIGURE FAILED",
+                        StatusKind::Error,
+                    );
+                    widgets_timer
+                        .toast_overlay
+                        .add_toast(adw::Toast::new("[ERROR] CMake configure failed (see log)"));
+                    finish_build_pipeline_idle(&state_timer, &widgets_timer);
+                }
+                return glib::ControlFlow::Break;
+            }
+
+            glib::ControlFlow::Continue
+        });
+        return;
+    }
+
+    run_build_stage(
+        cmd,
+        args,
+        exec_dir,
+        dir,
+        build_sys,
+        flash_after_build,
+        state,
+        widgets,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_build_stage(
+    cmd: String,
+    args: Vec<String>,
+    exec_dir: PathBuf,
+    dir: PathBuf,
+    build_sys: toolchain::builder::BuildSystem,
+    flash_after_build: bool,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
     // Generate build-info header before invoking compiler
     match toolchain::traceability::generate_build_info_header(&dir) {
         Ok(hash) => {
