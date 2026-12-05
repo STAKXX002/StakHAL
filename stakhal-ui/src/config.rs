@@ -83,14 +83,26 @@ fn get_legacy_config_file_path() -> Option<PathBuf> {
     )
 }
 
-fn read_validated_config(path: &std::path::Path) -> Option<AppConfig> {
-    let content = fs::read_to_string(path).ok()?;
-    let config = serde_json::from_str::<AppConfig>(&content).ok()?;
-    if config.validate().is_ok() {
-        Some(config)
-    } else {
-        None
-    }
+fn read_validated_config(path: &std::path::Path) -> Result<AppConfig, String> {
+    let content = fs::read_to_string(path).map_err(|err| {
+        format!(
+            "Failed to read config '{}': {err}. Using defaults.",
+            path.display()
+        )
+    })?;
+    let config = serde_json::from_str::<AppConfig>(&content).map_err(|err| {
+        format!(
+            "Failed to parse config '{}': {err}. Using defaults.",
+            path.display()
+        )
+    })?;
+    config.validate().map_err(|err| {
+        format!(
+            "Saved config '{}' failed validation ({err}). Using defaults.",
+            path.display()
+        )
+    })?;
+    Ok(config)
 }
 
 fn write_config_to_path(path: &std::path::Path, config: &AppConfig) {
@@ -102,26 +114,42 @@ fn write_config_to_path(path: &std::path::Path, config: &AppConfig) {
     }
 }
 
-pub fn load_app_config() -> AppConfig {
+pub fn load_app_config_with_warning() -> (AppConfig, Option<String>) {
     let Some(config_path) = get_config_file_path() else {
-        return AppConfig::default();
+        return (AppConfig::default(), None);
     };
 
     if config_path.exists() {
-        return read_validated_config(&config_path).unwrap_or_default();
+        return match read_validated_config(&config_path) {
+            Ok(config) => (config, None),
+            Err(warning) => {
+                eprintln!("[CONFIG WARNING] {warning}");
+                (AppConfig::default(), Some(warning))
+            }
+        };
     }
 
     if let Some(legacy_path) = get_legacy_config_file_path() {
         if legacy_path != config_path && legacy_path.exists() {
-            if let Some(config) = read_validated_config(&legacy_path) {
-                // Migrate legacy config once so subsequent loads use the XDG path.
-                write_config_to_path(&config_path, &config);
-                return config;
-            }
+            return match read_validated_config(&legacy_path) {
+                Ok(config) => {
+                    // Migrate legacy config once so subsequent loads use the XDG path.
+                    write_config_to_path(&config_path, &config);
+                    (config, None)
+                }
+                Err(warning) => {
+                    eprintln!("[CONFIG WARNING] {warning}");
+                    (AppConfig::default(), Some(warning))
+                }
+            };
         }
     }
 
-    AppConfig::default()
+    (AppConfig::default(), None)
+}
+
+pub fn load_app_config() -> AppConfig {
+    load_app_config_with_warning().0
 }
 
 pub fn save_app_config(dir: &str) {
@@ -376,5 +404,56 @@ mod tests {
 
         let loaded = load_app_config();
         assert_eq!(loaded, xdg_cfg);
+    }
+
+    #[test]
+    fn test_load_app_config_warns_visibly_when_saved_target_fails_validation() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TestTempDir::new("cfg_invalid_target_warn");
+        let xdg_dir = tmp.path().join("xdg");
+        let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", Some(&xdg_dir));
+
+        let xdg_path = xdg_dir.join("stakhal").join("last_project.json");
+        fs::create_dir_all(xdg_path.parent().unwrap()).unwrap();
+        let invalid_cfg = AppConfig {
+            project_dir: Some("/some/project".to_string()),
+            target: Some("BOGUS_TARGET".to_string()),
+        };
+        fs::write(
+            &xdg_path,
+            serde_json::to_string_pretty(&invalid_cfg).unwrap(),
+        )
+        .unwrap();
+
+        let (loaded, warning) = load_app_config_with_warning();
+        assert_eq!(loaded, AppConfig::default());
+        let msg = warning.expect("invalid saved config must produce a visible warning");
+        assert!(
+            msg.contains("failed validation"),
+            "unexpected warning: {msg}"
+        );
+        assert!(msg.contains("BOGUS_TARGET"), "unexpected warning: {msg}");
+        assert!(msg.contains("Using defaults"), "unexpected warning: {msg}");
+    }
+
+    #[test]
+    fn test_load_app_config_warns_visibly_when_saved_json_is_malformed() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TestTempDir::new("cfg_malformed_json_warn");
+        let xdg_dir = tmp.path().join("xdg");
+        let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", Some(&xdg_dir));
+
+        let xdg_path = xdg_dir.join("stakhal").join("last_project.json");
+        fs::create_dir_all(xdg_path.parent().unwrap()).unwrap();
+        fs::write(&xdg_path, "{ not valid json").unwrap();
+
+        let (loaded, warning) = load_app_config_with_warning();
+        assert_eq!(loaded, AppConfig::default());
+        let msg = warning.expect("malformed config must produce a visible warning");
+        assert!(
+            msg.contains("Failed to parse config"),
+            "unexpected warning: {msg}"
+        );
+        assert!(msg.contains("Using defaults"), "unexpected warning: {msg}");
     }
 }

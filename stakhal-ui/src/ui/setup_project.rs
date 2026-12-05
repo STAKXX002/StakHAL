@@ -8,7 +8,7 @@ use stakhal_core::ioc::discovery::discover_project_files;
 use stakhal_core::ir::schema::load_project;
 
 use crate::append_log_text;
-use crate::config::{load_app_config, save_app_config};
+use crate::config::{load_app_config_with_warning, save_app_config};
 use crate::state::{AppState, AppWidgets};
 use crate::toolchain;
 use crate::ui::main_panel::{
@@ -444,7 +444,11 @@ pub fn setup_project_handlers(
 }
 
 pub fn check_last_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
-    let config = load_app_config();
+    let (config, warning) = load_app_config_with_warning();
+    if let Some(msg) = warning {
+        append_log_text(&widgets.build_log_view, &format!("[CONFIG WARNING] {msg}"));
+        widgets.toast_overlay.add_toast(adw::Toast::new(&msg));
+    }
     if let Some(dir_str) = config.project_dir {
         let path = PathBuf::from(dir_str);
         if path.exists() {
