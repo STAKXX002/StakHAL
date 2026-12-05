@@ -1500,7 +1500,8 @@ mod tests {
         assert_eq!(sm0.enum_def.name, "AlignState");
         assert_eq!(sm0.display_name, "AlignState (state)");
         assert_eq!(sm0.states.len(), 12); // 11 variants + synthetic SYSTEM FAULT
-        let layout0 = stakhal_core::graph::compute_state_machine_layout(sm0);
+        let layout0 = stakhal_core::graph::compute_state_machine_layout(sm0)
+            .expect("AlignState layout should succeed");
         assert_eq!(layout0.nodes.len(), 12);
         assert!(layout0.nodes.contains_key("SYSTEM FAULT"));
 
@@ -1509,7 +1510,8 @@ mod tests {
         assert_eq!(sm1.enum_def.name, "HatchState");
         assert_eq!(sm1.display_name, "HatchState (hatchState)");
         assert_eq!(sm1.states.len(), 3);
-        let layout1 = stakhal_core::graph::compute_state_machine_layout(sm1);
+        let layout1 = stakhal_core::graph::compute_state_machine_layout(sm1)
+            .expect("HatchState layout should succeed");
         assert_eq!(layout1.nodes.len(), 3);
         assert!(!layout1.nodes.contains_key("SYSTEM FAULT"));
     }
@@ -1615,7 +1617,8 @@ mod tests {
                     .join("../stakhal-core/tests/fixtures/docking_firmware_v2/Core/Src/main.c"),
             ) {
                 let sm = dock_proj.state_machines[0].clone();
-                let layout = stakhal_core::graph::compute_state_machine_layout(&sm);
+                let layout = stakhal_core::graph::compute_state_machine_layout(&sm)
+                    .expect("docking layout should succeed");
                 let w = (layout.width as i32).max(1400);
                 let h = (layout.height as i32).max(900);
 
@@ -1679,7 +1682,8 @@ mod tests {
                     .find(|s| s.enum_def.name.contains("Align"))
                     .unwrap_or(&project.state_machines[0])
                     .clone();
-                let layout_align = stakhal_core::graph::compute_state_machine_layout(&sm_align);
+                let layout_align = stakhal_core::graph::compute_state_machine_layout(&sm_align)
+                    .expect("AlignState layout should succeed");
                 let w = (layout_align.width as i32).max(1400);
                 let h = (layout_align.height as i32).max(900);
 

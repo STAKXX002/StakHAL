@@ -16,7 +16,7 @@ fn generate_or_verify_snapshots() {
     let df_layouts: Vec<_> = df_proj
         .state_machines
         .iter()
-        .map(compute_state_machine_layout)
+        .map(|sm| compute_state_machine_layout(sm).expect("docking_firmware layout"))
         .collect();
 
     // 2. docking_firmware_v2
@@ -27,7 +27,7 @@ fn generate_or_verify_snapshots() {
     let df2_layouts: Vec<_> = df2_proj
         .state_machines
         .iter()
-        .map(compute_state_machine_layout)
+        .map(|sm| compute_state_machine_layout(sm).expect("docking_firmware_v2 layout"))
         .collect();
 
     // 3. aa_ns_stm_port
@@ -38,7 +38,7 @@ fn generate_or_verify_snapshots() {
     let aa_layouts: Vec<_> = aa_proj
         .state_machines
         .iter()
-        .map(compute_state_machine_layout)
+        .map(|sm| compute_state_machine_layout(sm).expect("aa_ns_stm_port layout"))
         .collect();
 
     fn normalize_sm(

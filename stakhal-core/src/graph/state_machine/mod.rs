@@ -338,7 +338,7 @@ mod tests {
         assert!(sm.ambiguous_transitions[0].guard.contains("RST"));
 
         // 4. Verify layout computation
-        let layout = compute_state_machine_layout(&sm);
+        let layout = compute_state_machine_layout(&sm).expect("layout should succeed");
         assert_eq!(layout.nodes.len(), 14);
         assert_eq!(layout.edges.len(), 31);
         assert!(layout.width > 500.0);
@@ -718,7 +718,7 @@ mod tests {
             .any(|a| a.target == "IDLE" && a.guard.contains("STOP")));
 
         // 4. Verify layout computation
-        let layout = compute_state_machine_layout(&sm);
+        let layout = compute_state_machine_layout(&sm).expect("layout should succeed");
         assert_eq!(layout.nodes.len(), 14);
         assert_eq!(layout.edges.len(), 35);
 
@@ -922,7 +922,7 @@ mod tests {
             .expect("failed to discover state machines");
         let sm = extract_state_machine_transitions(&candidates[0], &fixture_path)
             .expect("failed to extract transitions");
-        let layout = compute_state_machine_layout(&sm);
+        let layout = compute_state_machine_layout(&sm).expect("layout should succeed");
 
         // Fix #1: Within-cluster ordering bug
         // CALIBRATION cluster must render as CALIBRATING -> CAL_STOPPING -> CAL_BACKOFF
@@ -1128,7 +1128,7 @@ mod tests {
         assert_eq!(layouts[1].0[0].0, fault_idx);
 
         // 3. Verify rank ordering in full layout
-        let layout = compute_state_machine_layout(&sm);
+        let layout = compute_state_machine_layout(&sm).expect("layout should succeed");
 
         // CALIBRATING -> CAL_STOPPING -> CAL_BACKOFF strictly ordered left-to-right
         let cal = layout.nodes.get("CALIBRATING").unwrap();
@@ -1181,7 +1181,7 @@ mod tests {
             .expect("failed to discover state machines");
         let sm = extract_state_machine_transitions(&candidates[0], &fixture_path)
             .expect("failed to extract transitions");
-        let layout = compute_state_machine_layout(&sm);
+        let layout = compute_state_machine_layout(&sm).expect("layout should succeed");
 
         // 1. Hub dynamic identification & positioning
         // IDLE is pinned at left_margin = 110.0
@@ -1367,7 +1367,8 @@ mod tests {
         );
 
         // Layout verification: AlignState layout must contain SYSTEM FAULT node
-        let align_layout = compute_state_machine_layout(&align_sm);
+        let align_layout =
+            compute_state_machine_layout(&align_sm).expect("align layout should succeed");
         let fault_node = align_layout
             .nodes
             .get("SYSTEM FAULT")
@@ -1375,7 +1376,8 @@ mod tests {
         assert!(fault_node.is_fault);
 
         // Layout verification: HatchState layout must NOT contain SYSTEM FAULT node
-        let hatch_layout = compute_state_machine_layout(&hatch_sm);
+        let hatch_layout =
+            compute_state_machine_layout(&hatch_sm).expect("hatch layout should succeed");
         assert!(
             !hatch_layout.nodes.contains_key("SYSTEM FAULT"),
             "HatchState layout must NOT have SYSTEM FAULT node"
@@ -1587,7 +1589,7 @@ mod tests {
     #[test]
     fn test_hatch_deadtime_layout_determinism_64_runs() {
         let sm = load_hatch_deadtime_sm();
-        let baseline = compute_state_machine_layout(&sm);
+        let baseline = compute_state_machine_layout(&sm).expect("baseline layout should succeed");
         let baseline_coords: Vec<(String, f64, f64)> = {
             let mut v: Vec<_> = baseline
                 .nodes
@@ -1599,7 +1601,7 @@ mod tests {
         };
 
         for run in 1..64 {
-            let layout = compute_state_machine_layout(&sm);
+            let layout = compute_state_machine_layout(&sm).expect("layout run should succeed");
             let mut coords: Vec<(String, f64, f64)> = layout
                 .nodes
                 .values()
@@ -1631,7 +1633,7 @@ mod tests {
             "Fixture enum must declare HATCH_OPENING before HATCH_CLOSING"
         );
 
-        let layout = compute_state_machine_layout(&sm);
+        let layout = compute_state_machine_layout(&sm).expect("layout should succeed");
         let opening = layout
             .nodes
             .get("HATCH_OPENING")
@@ -1881,7 +1883,7 @@ void hatch_update(uint32_t now) {
             );
         }
 
-        let layout = compute_state_machine_layout(&sm);
+        let layout = compute_state_machine_layout(&sm).expect("layout should succeed");
         assert!(layout.nodes.get("STAGE_0").is_some_and(|n| n.is_initial));
         assert!(layout.nodes.get("SYSTEM FAULT").is_some_and(|n| n.is_fault));
         for st in [

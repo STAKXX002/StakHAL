@@ -115,6 +115,7 @@ pub fn setup_diagram_and_navigation(
                 st.node_hover_amounts.clear();
                 st.node_hover_last_step = None;
                 st.state_diagram_layout = None; // trigger layout recompute for selected machine
+                st.state_diagram_error = None;
                 st.diagram_needs_fit = true;
 
                 if crate::ui::tokens::motion::is_animations_enabled()

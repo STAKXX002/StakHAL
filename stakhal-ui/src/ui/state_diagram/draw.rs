@@ -239,21 +239,31 @@ pub fn draw_state_diagram(
     {
         let loaded_project = state.borrow().project.borrow().loaded_project.clone();
         state.borrow().with_canvas_state_mut(|st| {
-            if st.state_diagram_layout.is_none() {
+            if st.state_diagram_layout.is_none() && st.state_diagram_error.is_none() {
                 if let Some(ref p) = loaded_project {
                     if !p.state_machines.is_empty() {
                         let idx = st.selected_state_machine.min(p.state_machines.len() - 1);
                         let sm = p.state_machines[idx].clone();
-                        let layout = compute_state_machine_layout(&sm);
                         st.selected_state_machine = idx;
-                        st.diagram_bounds = (layout.width as i32, layout.height as i32);
-                        let mut pos = std::collections::HashMap::new();
-                        for (id, n) in &layout.nodes {
-                            pos.insert(id.clone(), (n.x, n.y));
+                        match compute_state_machine_layout(&sm) {
+                            Ok(layout) => {
+                                st.diagram_bounds = (layout.width as i32, layout.height as i32);
+                                let mut pos = std::collections::HashMap::new();
+                                for (id, n) in &layout.nodes {
+                                    pos.insert(id.clone(), (n.x, n.y));
+                                }
+                                st.state_node_positions = pos;
+                                st.state_diagram_layout = Some(layout);
+                                st.state_diagram_error = None;
+                                st.diagram_needs_fit = true;
+                            }
+                            Err(err) => {
+                                st.state_node_positions.clear();
+                                st.state_diagram_layout = None;
+                                st.state_diagram_error = Some(err.to_string());
+                                st.diagram_needs_fit = false;
+                            }
                         }
-                        st.state_node_positions = pos;
-                        st.state_diagram_layout = Some(layout);
-                        st.diagram_needs_fit = true;
                     }
                 }
             }
@@ -278,6 +288,7 @@ pub fn draw_state_diagram(
 
     let (
         layout_opt,
+        layout_err_opt,
         zoom,
         pan_x,
         pan_y,
@@ -291,6 +302,7 @@ pub fn draw_state_diagram(
     ) = state.borrow().with_canvas_state(|st| {
         (
             st.state_diagram_layout.clone(),
+            st.state_diagram_error.clone(),
             st.diagram_zoom,
             st.diagram_pan_x,
             st.diagram_pan_y,
@@ -310,7 +322,7 @@ pub fn draw_state_diagram(
     let layout = match &layout_opt {
         Some(l) => l,
         None => {
-            // Draw empty placeholder message
+            // Draw empty placeholder or layout error message
             cr.set_source_rgb(colors.canvas_bg.0, colors.canvas_bg.1, colors.canvas_bg.2);
             cr.rectangle(0.0, 0.0, width, height);
             let _ = cr.fill();
@@ -326,8 +338,13 @@ pub fn draw_state_diagram(
                 colors.text_muted.1,
                 colors.text_muted.2,
             );
-            cr.move_to(width * 0.35, height * 0.5);
-            let _ = cr.show_text("No state machines detected in current project.");
+            if let Some(ref err_msg) = layout_err_opt {
+                cr.move_to(40.0, height * 0.5);
+                let _ = cr.show_text(&format!("Diagram layout error: {}", err_msg));
+            } else {
+                cr.move_to(width * 0.35, height * 0.5);
+                let _ = cr.show_text("No state machines detected in current project.");
+            }
             return;
         }
     };

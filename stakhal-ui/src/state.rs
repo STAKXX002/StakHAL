@@ -68,6 +68,7 @@ impl Default for SerialState {
 pub struct DiagramCanvasState {
     pub selected_state_machine: usize,
     pub state_diagram_layout: Option<stakhal_core::graph::StateMachineLayout>,
+    pub state_diagram_error: Option<String>,
     pub diagram_zoom: f64,
     pub diagram_pan_x: f64,
     pub diagram_pan_y: f64,
@@ -100,6 +101,7 @@ impl Default for DiagramCanvasState {
         Self {
             selected_state_machine: 0,
             state_diagram_layout: None,
+            state_diagram_error: None,
             diagram_zoom: 0.95,
             diagram_pan_x: 40.0,
             diagram_pan_y: 40.0,

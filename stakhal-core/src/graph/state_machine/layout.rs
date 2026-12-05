@@ -7,6 +7,30 @@ use super::builder::infer_cluster_name;
 use super::model::*;
 use super::transition::is_fault_state;
 
+#[derive(thiserror::Error, Debug, Clone, PartialEq)]
+pub enum StateMachineLayoutError {
+    #[error(
+        "State machine '{state_machine}': analyzer node count mismatch (layout generated {generated} nodes, enum has {declared} states, missing: {missing:?}, extra: {extra:?})"
+    )]
+    VariantCountMismatch {
+        state_machine: String,
+        generated: usize,
+        declared: usize,
+        missing: Vec<String>,
+        extra: Vec<String>,
+    },
+    #[error(
+        "State machine '{state_machine}': layout collision between node '{node_a}' and node '{node_b}' at ({x:.1}, {y:.1})"
+    )]
+    NodeCollision {
+        state_machine: String,
+        node_a: String,
+        node_b: String,
+        x: f64,
+        y: f64,
+    },
+}
+
 fn select_entry_hub(
     hub_nodes: &HashSet<String>,
     initial_name: &str,
@@ -28,7 +52,9 @@ fn select_entry_hub(
 }
 
 /// Compute layered node-link graph layout with hub-anchored swimlanes.
-pub fn compute_state_machine_layout(sm: &AppStateMachine) -> StateMachineLayout {
+pub fn compute_state_machine_layout(
+    sm: &AppStateMachine,
+) -> Result<StateMachineLayout, StateMachineLayoutError> {
     let node_width = 175.0;
     let node_height = 54.0;
     let initial_name = sm.var.initial_value.as_deref().unwrap_or("IDLE");
@@ -819,39 +845,72 @@ pub fn compute_state_machine_layout(sm: &AppStateMachine) -> StateMachineLayout 
     let total_width = (max_bound_x - min_bound_x.min(0.0) + 120.0).max(1300.0);
     let total_height = (max_bound_y - min_bound_y.min(0.0) + 100.0).max(850.0);
 
-    // Strict validation: Ensure analyzer/layout node count matches declared enum variant count
-    assert_eq!(
-        nodes_layout.len(),
-        sm.states.len(),
-        "Analyzer node count mismatch: layout generated {} nodes but enum has {} states (missing: {:?})",
-        nodes_layout.len(),
-        sm.states.len(),
-        sm.states.iter().filter(|s| !nodes_layout.contains_key(*s)).collect::<Vec<_>>()
-    );
+    validate_layout(sm, &nodes_layout)?;
 
-    // Strict validation: Ensure zero coordinate collisions among distinct nodes
-    let mut occupied_positions: HashMap<(i64, i64), String> = HashMap::new();
-    for (id, node) in &nodes_layout {
-        let key = (
-            (node.x * 10.0).round() as i64,
-            (node.y * 10.0).round() as i64,
-        );
-        if let Some(existing) = occupied_positions.get(&key) {
-            panic!(
-                "Fatal layout collision: node '{}' and node '{}' share identical coordinates ({:.1}, {:.1})",
-                id, existing, node.x, node.y
-            );
-        }
-        occupied_positions.insert(key, id.clone());
-    }
-
-    StateMachineLayout {
+    Ok(StateMachineLayout {
         nodes: nodes_layout,
         edges: edges_layout,
         lanes,
         width: total_width,
         height: total_height,
+    })
+}
+
+fn validate_layout(
+    sm: &AppStateMachine,
+    nodes_layout: &HashMap<String, NodeLayout>,
+) -> Result<(), StateMachineLayoutError> {
+    let sm_name = if sm.display_name.is_empty() {
+        sm.enum_def.name.clone()
+    } else {
+        sm.display_name.clone()
+    };
+
+    if nodes_layout.len() != sm.states.len() {
+        let missing = sm
+            .states
+            .iter()
+            .filter(|s| !nodes_layout.contains_key(*s))
+            .cloned()
+            .collect();
+        let mut extra: Vec<String> = nodes_layout
+            .keys()
+            .filter(|k| !sm.states.iter().any(|s| s == *k))
+            .cloned()
+            .collect();
+        extra.sort();
+        return Err(StateMachineLayoutError::VariantCountMismatch {
+            state_machine: sm_name,
+            generated: nodes_layout.len(),
+            declared: sm.states.len(),
+            missing,
+            extra,
+        });
     }
+
+    // Sort by node ID so collision detection and reported node pair are deterministic.
+    let mut ordered_nodes: Vec<(&String, &NodeLayout)> = nodes_layout.iter().collect();
+    ordered_nodes.sort_by_key(|(id_a, _)| *id_a);
+
+    let mut occupied_positions: HashMap<(i64, i64), &str> = HashMap::new();
+    for (id, node) in ordered_nodes {
+        let key = (
+            (node.x * 10.0).round() as i64,
+            (node.y * 10.0).round() as i64,
+        );
+        if let Some(existing) = occupied_positions.get(&key) {
+            return Err(StateMachineLayoutError::NodeCollision {
+                state_machine: sm_name,
+                node_a: (*existing).to_string(),
+                node_b: id.clone(),
+                x: node.x,
+                y: node.y,
+            });
+        }
+        occupied_positions.insert(key, id.as_str());
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -879,5 +938,111 @@ mod tests {
             let chosen = select_entry_hub(&iter_hubs, "MISSING_INITIAL", &op_out_degrees);
             assert_eq!(chosen, baseline, "Entry hub selection drifted on run {run}");
         }
+    }
+
+    fn make_test_sm(
+        display_name: &str,
+        states: &[&str],
+        initial_value: Option<&str>,
+    ) -> AppStateMachine {
+        let state_list: Vec<String> = states.iter().map(|s| (*s).to_string()).collect();
+        AppStateMachine {
+            id: "mode".to_string(),
+            display_name: display_name.to_string(),
+            enum_def: EnumDefinition {
+                name: "DriveMode".to_string(),
+                variants: state_list.clone(),
+                file_path: "main.c".to_string(),
+                line: 1,
+            },
+            var: TrackedVariable {
+                name: "mode".to_string(),
+                enum_type: "DriveMode".to_string(),
+                scope: VariableScope::Global,
+                initial_value: initial_value.map(str::to_string),
+                file_path: "main.c".to_string(),
+                line: 2,
+            },
+            states: state_list,
+            transitions: Vec::new(),
+            ambiguous_transitions: Vec::new(),
+        }
+    }
+
+    fn make_test_node(id: &str, x: f64, y: f64) -> NodeLayout {
+        NodeLayout {
+            id: id.to_string(),
+            label: id.to_string(),
+            x,
+            y,
+            width: 175.0,
+            height: 54.0,
+            is_fault: false,
+            is_initial: false,
+            cluster: "GENERAL".to_string(),
+            collapsed_out_badges: Vec::new(),
+            incoming_count: 0,
+            outgoing_count: 0,
+        }
+    }
+
+    #[test]
+    fn test_layout_node_collision_returns_error() {
+        let sm = make_test_sm(
+            "DriveMode (mode)",
+            &["NODE_ALPHA", "NODE_BETA"],
+            Some("NODE_ALPHA"),
+        );
+        let mut nodes_layout = HashMap::new();
+        nodes_layout.insert(
+            "NODE_ALPHA".to_string(),
+            make_test_node("NODE_ALPHA", 425.0, 110.0),
+        );
+        nodes_layout.insert(
+            "NODE_BETA".to_string(),
+            make_test_node("NODE_BETA", 425.0, 110.0),
+        );
+
+        let err = validate_layout(&sm, &nodes_layout)
+            .expect_err("colliding node coordinates must return Err");
+        assert!(matches!(err, StateMachineLayoutError::NodeCollision { .. }));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("DriveMode (mode)"),
+            "error should name state machine: {msg}"
+        );
+        assert!(
+            msg.contains("NODE_ALPHA"),
+            "error should name first colliding node: {msg}"
+        );
+        assert!(
+            msg.contains("NODE_BETA"),
+            "error should name second colliding node: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_layout_variant_count_mismatch_returns_error() {
+        let sm = make_test_sm(
+            "DriveMode (mode)",
+            &["STATE_A", "STATE_B"],
+            Some("MISSING_INIT"),
+        );
+
+        let err =
+            compute_state_machine_layout(&sm).expect_err("variant-count mismatch must return Err");
+        assert!(matches!(
+            err,
+            StateMachineLayoutError::VariantCountMismatch {
+                generated: 3,
+                declared: 2,
+                ..
+            }
+        ));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("DriveMode (mode)"),
+            "error should name state machine: {msg}"
+        );
     }
 }

@@ -113,87 +113,129 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
 
     match load_project(&ioc_path, &main_c_path) {
         Ok(project) => {
+            apply_loaded_project(project, &main_c_path, state, widgets);
+        }
+
+        Err(err) => {
+            widgets.btn_nucleo_pinout.set_sensitive(false);
             widgets
-                .lbl_project_name
-                .set_text(&format!("NAME: {}", project.meta.name));
+                .btn_nucleo_pinout
+                .set_tooltip_text(Some("Nucleo Pinout visualizer is F446RE-only for now"));
+            let mod_string_list = gtk4::StringList::new(&["All Modules"]);
             widgets
-                .lbl_mcu_family
-                .set_text(&format!("FAMILY: {}", project.meta.mcu_family));
+                .combo_pinout_module
+                .set_model(Some(&mod_string_list));
+            widgets.combo_pinout_module.set_selected(0);
+            widgets.combo_pinout_module.set_sensitive(false);
+            state.borrow().with_canvas_state_mut(|c| {
+                c.selected_pinout_module = None;
+                c.hovered_pinout_pin = None;
+                c.hovered_pinout_mouse = None;
+                c.pin_hover_amounts.clear();
+                c.pin_hover_last_step = None;
+                c.hovered_state_node = None;
+                c.node_hover_amounts.clear();
+                c.node_hover_last_step = None;
+                c.state_diagram_layout = None;
+                c.state_diagram_error = None;
+            });
             widgets
-                .lbl_mcu_name
-                .set_text(&format!("MCU: {}", project.meta.mcu_name));
+                .toast_overlay
+                .add_toast(adw::Toast::new(&format!("[ERROR] Load Error: {}", err)));
+        }
+    }
 
-            widgets
-                .lbl_periph_header
-                .set_text(&format!("[ PERIPHERALS ({}) ]", project.peripherals.len()));
+    update_traceability_ui(state, widgets);
+}
 
-            let mut total_regions = project.user_regions.len();
-            if project.loop_body.is_some() {
-                total_regions += 1;
-            }
-            widgets
-                .lbl_region_header
-                .set_text(&format!("[ USER REGIONS ({}) ]", total_regions));
+pub fn apply_loaded_project(
+    project: stakhal_core::ir::schema::Project,
+    main_c_path: &Path,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
+    widgets
+        .lbl_project_name
+        .set_text(&format!("NAME: {}", project.meta.name));
+    widgets
+        .lbl_mcu_family
+        .set_text(&format!("FAMILY: {}", project.meta.mcu_family));
+    widgets
+        .lbl_mcu_name
+        .set_text(&format!("MCU: {}", project.meta.mcu_name));
 
-            clear_list_box(&widgets.list_peripherals);
-            clear_list_box(&widgets.list_user_regions);
+    widgets
+        .lbl_periph_header
+        .set_text(&format!("[ PERIPHERALS ({}) ]", project.peripherals.len()));
 
-            let total_peripherals = project.peripherals.len();
-            for (idx, p) in project.peripherals.iter().enumerate() {
-                let row = create_peripheral_row(&p.name, p.mode.as_deref(), p.parameters.len());
-                append_staggered_row(&widgets.list_peripherals, &row, idx, total_peripherals);
-            }
+    let mut total_regions = project.user_regions.len();
+    if project.loop_body.is_some() {
+        total_regions += 1;
+    }
+    widgets
+        .lbl_region_header
+        .set_text(&format!("[ USER REGIONS ({}) ]", total_regions));
 
-            for (idx, r) in project.user_regions.iter().enumerate() {
-                let row = create_region_row(
-                    &r.tag,
-                    r.byte_range.0,
-                    r.byte_range.1,
-                    r.line_range.0,
-                    r.line_range.1,
-                    false,
-                );
-                append_staggered_row(&widgets.list_user_regions, &row, idx, total_regions);
-            }
+    clear_list_box(&widgets.list_peripherals);
+    clear_list_box(&widgets.list_user_regions);
 
-            if let Some(ref lb) = project.loop_body {
-                let row = create_region_row(
-                    &lb.tag,
-                    lb.byte_range.0,
-                    lb.byte_range.1,
-                    lb.line_range.0,
-                    lb.line_range.1,
-                    true,
-                );
-                append_staggered_row(
-                    &widgets.list_user_regions,
-                    &row,
-                    project.user_regions.len(),
-                    total_regions,
-                );
-            }
+    let total_peripherals = project.peripherals.len();
+    for (idx, p) in project.peripherals.iter().enumerate() {
+        let row = create_peripheral_row(&p.name, p.mode.as_deref(), p.parameters.len());
+        append_staggered_row(&widgets.list_peripherals, &row, idx, total_peripherals);
+    }
 
-            let is_f446 = project.meta.mcu_name.to_uppercase().contains("F446");
-            let project_modules = project.modules.clone();
+    for (idx, r) in project.user_regions.iter().enumerate() {
+        let row = create_region_row(
+            &r.tag,
+            r.byte_range.0,
+            r.byte_range.1,
+            r.line_range.0,
+            r.line_range.1,
+            false,
+        );
+        append_staggered_row(&widgets.list_user_regions, &row, idx, total_regions);
+    }
 
-            // Setup state machines
-            let sm_names: Vec<String> = if project.state_machines.is_empty() {
-                vec!["NO STATE MACHINES DETECTED".to_string()]
-            } else {
-                project
-                    .state_machines
-                    .iter()
-                    .map(|sm| sm.display_name.clone())
-                    .collect()
-            };
-            let sm_str_refs: Vec<&str> = sm_names.iter().map(|s| s.as_str()).collect();
-            let string_list = gtk4::StringList::new(&sm_str_refs);
-            widgets.combo_state_machine.set_model(Some(&string_list));
-            widgets.combo_state_machine.set_selected(0);
+    if let Some(ref lb) = project.loop_body {
+        let row = create_region_row(
+            &lb.tag,
+            lb.byte_range.0,
+            lb.byte_range.1,
+            lb.line_range.0,
+            lb.line_range.1,
+            true,
+        );
+        append_staggered_row(
+            &widgets.list_user_regions,
+            &row,
+            project.user_regions.len(),
+            total_regions,
+        );
+    }
 
-            if !project.state_machines.is_empty() {
-                let sm = project.state_machines[0].clone();
-                let layout = stakhal_core::graph::compute_state_machine_layout(&sm);
+    let is_f446 = project.meta.mcu_name.to_uppercase().contains("F446");
+    let project_modules = project.modules.clone();
+
+    // Setup state machines
+    let sm_names: Vec<String> = if project.state_machines.is_empty() {
+        vec!["NO STATE MACHINES DETECTED".to_string()]
+    } else {
+        project
+            .state_machines
+            .iter()
+            .map(|sm| sm.display_name.clone())
+            .collect()
+    };
+    let sm_str_refs: Vec<&str> = sm_names.iter().map(|s| s.as_str()).collect();
+    let string_list = gtk4::StringList::new(&sm_str_refs);
+    widgets.combo_state_machine.set_model(Some(&string_list));
+    widgets.combo_state_machine.set_selected(0);
+
+    if !project.state_machines.is_empty() {
+        let sm = project.state_machines[0].clone();
+        match stakhal_core::graph::compute_state_machine_layout(&sm) {
+            Ok(layout) => {
                 let w = layout.width as i32;
                 let h = layout.height as i32;
 
@@ -211,6 +253,7 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
                         }
                         st.state_node_positions = pos;
                         st.state_diagram_layout = Some(layout);
+                        st.state_diagram_error = None;
                         st.diagram_needs_fit = true;
                     });
                     state.borrow().project.borrow_mut().loaded_project = Some(project);
@@ -237,127 +280,130 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
                         .set_text("Select a state node to inspect transitions and guard triggers.");
                 }
                 widgets.diagram_drawing_area.queue_draw();
-            } else {
+            }
+            Err(err) => {
+                let msg = err.to_string();
                 {
                     state.borrow().with_canvas_state_mut(|st| {
+                        st.selected_state_machine = 0;
+                        st.selected_state_node = None;
                         st.hovered_state_node = None;
                         st.node_hover_amounts.clear();
                         st.node_hover_last_step = None;
+                        st.diagram_bounds = (0, 0);
+                        st.state_node_positions.clear();
                         st.state_diagram_layout = None;
+                        st.state_diagram_error = Some(msg.clone());
+                        st.diagram_needs_fit = false;
                     });
                     state.borrow().project.borrow_mut().loaded_project = Some(project);
                 }
-                widgets.btn_call_graph.set_sensitive(false);
+
+                widgets.diagram_drawing_area.set_content_width(0);
+                widgets.diagram_drawing_area.set_content_height(0);
+                widgets.btn_call_graph.set_sensitive(true);
                 widgets
                     .lbl_selected_info
-                    .set_text("No application state machines detected in current project.");
+                    .set_text(&format!("ERROR: {}", msg));
+                widgets
+                    .toast_overlay
+                    .add_toast(adw::Toast::new(&format!("[ERROR] {}", msg)));
+                append_log_text(&widgets.build_log_view, &format!("[ERROR] {}", msg));
+                widgets.diagram_drawing_area.queue_draw();
             }
-
-            if is_f446 {
-                widgets.btn_nucleo_pinout.set_sensitive(true);
-                widgets
-                    .btn_nucleo_pinout
-                    .set_tooltip_text(Some("View Nucleo-F446RE Physical Connector Pinout"));
-
-                let mut mod_names = vec!["All Modules".to_string()];
-                if project_modules.len() > 1 {
-                    mod_names.extend(project_modules.clone());
-                }
-                let mod_str_refs: Vec<&str> = mod_names.iter().map(|s| s.as_str()).collect();
-                let mod_string_list = gtk4::StringList::new(&mod_str_refs);
-                widgets
-                    .combo_pinout_module
-                    .set_model(Some(&mod_string_list));
-                widgets.combo_pinout_module.set_selected(0);
-                widgets
-                    .combo_pinout_module
-                    .set_sensitive(project_modules.len() > 1);
-
-                state.borrow().with_canvas_state_mut(|c| {
-                    c.selected_pinout_module = None;
-                    c.hovered_pinout_pin = None;
-                    c.hovered_pinout_mouse = None;
-                    c.pin_hover_amounts.clear();
-                    c.pin_hover_last_step = None;
-                });
-            } else {
-                widgets.btn_nucleo_pinout.set_sensitive(false);
-                widgets
-                    .btn_nucleo_pinout
-                    .set_tooltip_text(Some("Nucleo Pinout visualizer is F446RE-only for now"));
-                let mod_string_list = gtk4::StringList::new(&["All Modules"]);
-                widgets
-                    .combo_pinout_module
-                    .set_model(Some(&mod_string_list));
-                widgets.combo_pinout_module.set_selected(0);
-                widgets.combo_pinout_module.set_sensitive(false);
-                state.borrow().with_canvas_state_mut(|c| {
-                    c.selected_pinout_module = None;
-                    c.hovered_pinout_pin = None;
-                    c.hovered_pinout_mouse = None;
-                    c.pin_hover_amounts.clear();
-                    c.pin_hover_last_step = None;
-                });
-            }
-            widgets.pinout_drawing_area.queue_draw();
-
-            // Auto-detect console UART and baud rate
-            if let Some(uart_info) = stakhal_core::source::detect_console_uart(&main_c_path) {
-                append_log_text(
-                    &widgets.build_log_view,
-                    &format!(
-                        "[SERIAL] Auto-detected console UART: {} @ {} baud",
-                        uart_info.uart_instance, uart_info.baud_rate
-                    ),
-                );
-                if let Some(pos) = crate::toolchain::serial::COMMON_BAUD_RATES
-                    .iter()
-                    .position(|&b| b == uart_info.baud_rate)
-                {
-                    widgets.combo_baud.set_selected(pos as u32);
-                }
-                {
-                    let st = state.borrow();
-                    let mut ser = st.serial.borrow_mut();
-                    ser.selected_serial_baud = uart_info.baud_rate;
-                    ser.detected_console_uart = Some(uart_info);
-                }
-            }
-            update_quick_send_buttons(&main_c_path, state, widgets);
-
-            widgets
-                .toast_overlay
-                .add_toast(adw::Toast::new("[OK] Project loaded successfully"));
         }
-
-        Err(err) => {
-            widgets.btn_nucleo_pinout.set_sensitive(false);
-            widgets
-                .btn_nucleo_pinout
-                .set_tooltip_text(Some("Nucleo Pinout visualizer is F446RE-only for now"));
-            let mod_string_list = gtk4::StringList::new(&["All Modules"]);
-            widgets
-                .combo_pinout_module
-                .set_model(Some(&mod_string_list));
-            widgets.combo_pinout_module.set_selected(0);
-            widgets.combo_pinout_module.set_sensitive(false);
-            state.borrow().with_canvas_state_mut(|c| {
-                c.selected_pinout_module = None;
-                c.hovered_pinout_pin = None;
-                c.hovered_pinout_mouse = None;
-                c.pin_hover_amounts.clear();
-                c.pin_hover_last_step = None;
-                c.hovered_state_node = None;
-                c.node_hover_amounts.clear();
-                c.node_hover_last_step = None;
+    } else {
+        {
+            state.borrow().with_canvas_state_mut(|st| {
+                st.hovered_state_node = None;
+                st.node_hover_amounts.clear();
+                st.node_hover_last_step = None;
+                st.state_diagram_layout = None;
+                st.state_diagram_error = None;
             });
-            widgets
-                .toast_overlay
-                .add_toast(adw::Toast::new(&format!("[ERROR] Load Error: {}", err)));
+            state.borrow().project.borrow_mut().loaded_project = Some(project);
         }
+        widgets.btn_call_graph.set_sensitive(false);
+        widgets
+            .lbl_selected_info
+            .set_text("No application state machines detected in current project.");
     }
 
-    update_traceability_ui(state, widgets);
+    if is_f446 {
+        widgets.btn_nucleo_pinout.set_sensitive(true);
+        widgets
+            .btn_nucleo_pinout
+            .set_tooltip_text(Some("View Nucleo-F446RE Physical Connector Pinout"));
+
+        let mut mod_names = vec!["All Modules".to_string()];
+        if project_modules.len() > 1 {
+            mod_names.extend(project_modules.clone());
+        }
+        let mod_str_refs: Vec<&str> = mod_names.iter().map(|s| s.as_str()).collect();
+        let mod_string_list = gtk4::StringList::new(&mod_str_refs);
+        widgets
+            .combo_pinout_module
+            .set_model(Some(&mod_string_list));
+        widgets.combo_pinout_module.set_selected(0);
+        widgets
+            .combo_pinout_module
+            .set_sensitive(project_modules.len() > 1);
+
+        state.borrow().with_canvas_state_mut(|c| {
+            c.selected_pinout_module = None;
+            c.hovered_pinout_pin = None;
+            c.hovered_pinout_mouse = None;
+            c.pin_hover_amounts.clear();
+            c.pin_hover_last_step = None;
+        });
+    } else {
+        widgets.btn_nucleo_pinout.set_sensitive(false);
+        widgets
+            .btn_nucleo_pinout
+            .set_tooltip_text(Some("Nucleo Pinout visualizer is F446RE-only for now"));
+        let mod_string_list = gtk4::StringList::new(&["All Modules"]);
+        widgets
+            .combo_pinout_module
+            .set_model(Some(&mod_string_list));
+        widgets.combo_pinout_module.set_selected(0);
+        widgets.combo_pinout_module.set_sensitive(false);
+        state.borrow().with_canvas_state_mut(|c| {
+            c.selected_pinout_module = None;
+            c.hovered_pinout_pin = None;
+            c.hovered_pinout_mouse = None;
+            c.pin_hover_amounts.clear();
+            c.pin_hover_last_step = None;
+        });
+    }
+    widgets.pinout_drawing_area.queue_draw();
+
+    // Auto-detect console UART and baud rate
+    if let Some(uart_info) = stakhal_core::source::detect_console_uart(main_c_path) {
+        append_log_text(
+            &widgets.build_log_view,
+            &format!(
+                "[SERIAL] Auto-detected console UART: {} @ {} baud",
+                uart_info.uart_instance, uart_info.baud_rate
+            ),
+        );
+        if let Some(pos) = crate::toolchain::serial::COMMON_BAUD_RATES
+            .iter()
+            .position(|&b| b == uart_info.baud_rate)
+        {
+            widgets.combo_baud.set_selected(pos as u32);
+        }
+        {
+            let st = state.borrow();
+            let mut ser = st.serial.borrow_mut();
+            ser.selected_serial_baud = uart_info.baud_rate;
+            ser.detected_console_uart = Some(uart_info);
+        }
+    }
+    update_quick_send_buttons(main_c_path, state, widgets);
+
+    widgets
+        .toast_overlay
+        .add_toast(adw::Toast::new("[OK] Project loaded successfully"));
 }
 
 pub fn setup_project_handlers(
