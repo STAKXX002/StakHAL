@@ -51,7 +51,7 @@
 
 ### Method 1: Debian Package (`.deb`) - Recommended
 
-**Minimum supported distro release**: **Ubuntu 24.04 LTS (Noble Numbat)** or **Debian 13 (Trixie)** and newer (or **Windows 11 via WSL2 / WSLg** running Ubuntu 24.04+). StakHAL requires runtime libraries matching its Cargo feature floors: `libgtk-4-1 (>= 4.14.0)`, `libadwaita-1-0 (>= 1.5.0)`, `libgtksourceview-5-0 (>= 5.12.0)`, and `libudev1` (older releases such as Ubuntu 22.04 LTS and Debian 12 Bookworm ship older GTK4/Adwaita/GtkSourceView versions and are not supported). The package also recommends `stlink-tools`, `cmake`, and `ninja-build`, and suggests `gcc-arm-none-eabi`.
+**Minimum supported distro release**: **Ubuntu 24.04 LTS (Noble Numbat)** or **Debian 13 (Trixie)** and newer (or **Windows 11 via WSL2 / WSLg** running Ubuntu 24.04+). StakHAL requires runtime libraries matching its Cargo feature floors: `libgtk-4-1 (>= 4.14.0)`, `libadwaita-1-0 (>= 1.5.0)`, and `libudev1` (older releases such as Ubuntu 22.04 LTS and Debian 12 Bookworm ship older GTK4/Adwaita versions and are not supported). The package also recommends `stlink-tools`, `cmake`, and `ninja-build`, and suggests `gcc-arm-none-eabi`.
 
 #### 1. Download & Install the Package
 Download the latest `stakhal_*.deb` from [GitHub Releases](https://github.com/STAKXX002/StakHAL/releases), then install with:
@@ -82,7 +82,6 @@ sudo apt install -y \
     build-essential \
     libgtk-4-dev \
     libadwaita-1-dev \
-    libgtksourceview-5-dev \
     libudev-dev
 ```
 
