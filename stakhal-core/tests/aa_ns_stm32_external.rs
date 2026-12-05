@@ -1,14 +1,16 @@
 mod common;
 
 use std::collections::HashMap;
+use std::path::Path;
 
 #[test]
 fn test_aa_ns_stm32_external() {
-    let Some(test_dir) =
-        common::require_external_dir("test_aa_ns_stm32_external", "STAKHAL_TEST_AA_NS_STM32")
-    else {
-        return;
-    };
+    let default_fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aa_ns_stm32");
+    let test_dir = common::resolve_external_or_fixture(
+        "test_aa_ns_stm32_external",
+        "STAKHAL_TEST_AA_NS_STM32",
+        &default_fixture,
+    );
 
     let ioc_path = test_dir.join("AA_STM.ioc");
     let main_c_path = test_dir.join("Core/Src/main.c");
@@ -16,10 +18,10 @@ fn test_aa_ns_stm32_external() {
     let project = stakhal_core::ir::schema::load_project(&ioc_path, &main_c_path)
         .expect("Failed to load AA_NS_STM32 project");
 
-    // 1. Assert 33 pins
-    assert_eq!(project.pins.len(), 33, "expected 33 pins");
+    // 1. Assert 35 pins
+    assert_eq!(project.pins.len(), 35, "expected 35 pins");
 
-    // 2. Assert peripherals contain IWDG, TIM3 and USART2 and no GPIO
+    // 2. Assert peripherals contain IWDG, TIM3, UART5, USART2 and no GPIO
     let periph_names: Vec<String> = project.peripherals.iter().map(|p| p.name.clone()).collect();
     assert!(
         periph_names.contains(&"IWDG".to_string()),
@@ -29,6 +31,11 @@ fn test_aa_ns_stm32_external() {
     assert!(
         periph_names.contains(&"TIM3".to_string()),
         "expected TIM3 peripheral in {:?}",
+        periph_names
+    );
+    assert!(
+        periph_names.contains(&"UART5".to_string()),
+        "expected UART5 peripheral in {:?}",
         periph_names
     );
     assert!(
@@ -63,8 +70,9 @@ fn test_aa_ns_stm32_external() {
     expected_map.insert("PB15", vec!["hatch", "system"]);
 
     // commands
-    expected_map.insert("PA2", vec!["commands"]);
-    expected_map.insert("PA3", vec!["commands"]);
+    for pin in &["PA2", "PA3", "PC12", "PD2"] {
+        expected_map.insert(pin, vec!["commands"]);
+    }
 
     // no modules
     for pin in &["PA5", "PA13", "PA14", "PC13", "PH0", "PH1"] {
@@ -73,8 +81,8 @@ fn test_aa_ns_stm32_external() {
 
     assert_eq!(
         expected_map.len(),
-        33,
-        "expected map must cover all 33 pins"
+        35,
+        "expected map must cover all 35 pins"
     );
 
     let actual_map: HashMap<String, Vec<String>> = project

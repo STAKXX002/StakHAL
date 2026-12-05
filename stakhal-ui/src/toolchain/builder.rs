@@ -521,12 +521,13 @@ project(DockingFirmware C ASM)
 
     #[test]
     fn test_detect_aa_ns_stm_port_if_present() {
-        let Some(repo_path) = crate::test_support::require_external_dir(
+        let default_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../stakhal-core/tests/fixtures/aa_ns_stm_port_cmake");
+        let repo_path = crate::test_support::resolve_external_or_fixture(
             "test_detect_aa_ns_stm_port_if_present",
             "STAKHAL_TEST_AA_NS_STM_PORT",
-        ) else {
-            return;
-        };
+            &default_fixture,
+        );
 
         let detected = detect_build_system(&repo_path);
         assert!(
@@ -550,34 +551,31 @@ project(DockingFirmware C ASM)
     #[test]
     fn test_build_command_aa_ns_stm_port_on_temp_copy_if_present() {
         let test_name = "test_build_command_aa_ns_stm_port_on_temp_copy_if_present";
-        let Some(repo_path) =
-            crate::test_support::require_external_dir(test_name, "STAKHAL_TEST_AA_NS_STM_PORT")
-        else {
-            return;
-        };
-
-        if !crate::test_support::require_external_flag(
+        let default_fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../stakhal-core/tests/fixtures/aa_ns_stm_port_cmake");
+        let repo_path = crate::test_support::resolve_external_or_fixture(
             test_name,
-            "STAKHAL_TEST_CMAKE_CONFIGURE",
-            "1",
-        ) {
-            return;
-        }
+            "STAKHAL_TEST_AA_NS_STM_PORT",
+            &default_fixture,
+        );
 
-        if !crate::test_support::require_external_tool(
-            test_name,
-            "cmake",
-            is_executable_on_path("cmake"),
-        ) {
-            return;
-        }
-
-        if !crate::test_support::require_external_tool(
-            test_name,
-            "ninja",
-            is_executable_on_path("ninja"),
-        ) {
-            return;
+        let live_cmake_configure =
+            std::env::var("STAKHAL_TEST_CMAKE_CONFIGURE").as_deref() == Ok("1");
+        if live_cmake_configure {
+            if !crate::test_support::require_external_tool(
+                test_name,
+                "cmake",
+                is_executable_on_path("cmake"),
+            ) {
+                return;
+            }
+            if !crate::test_support::require_external_tool(
+                test_name,
+                "ninja",
+                is_executable_on_path("ninja"),
+            ) {
+                return;
+            }
         }
 
         struct TempDirGuard(PathBuf);
@@ -627,12 +625,34 @@ project(DockingFirmware C ASM)
         copy_dir_recursive(&repo_path, &temp_dir, true)
             .expect("failed to copy project into temp directory");
 
+        if !live_cmake_configure {
+            let debug_dir = temp_dir.join("build").join("Debug");
+            std::fs::create_dir_all(&debug_dir).expect("create build/Debug stub dir");
+            std::fs::write(
+                debug_dir.join("build.ninja"),
+                "# vendored fixture ninja stub\n",
+            )
+            .expect("write build.ninja stub");
+        }
+
         let detected = detect_build_system(&temp_dir);
         assert!(
             detected.is_some(),
             "temp copy should be detected as a CMake project"
         );
         let build_sys = detected.unwrap();
+        match &build_sys {
+            BuildSystem::CMake {
+                target, build_dir, ..
+            } => {
+                assert_eq!(target.as_deref(), Some("AA_NS_STM_PORT"));
+                assert_eq!(build_dir, &temp_dir.join("build/Debug"));
+            }
+            other => panic!(
+                "Expected CMake build system for AA_NS_STM_PORT temp copy, got {:?}",
+                other
+            ),
+        }
 
         let cmd_res = get_build_command(&build_sys, &temp_dir);
         assert!(
@@ -641,8 +661,19 @@ project(DockingFirmware C ASM)
             cmd_res.err()
         );
         let (cmd, args, exec_dir) = cmd_res.unwrap();
-        assert_eq!(cmd, "cmake");
-        assert_eq!(args, vec!["--build", "build/Debug"]);
+        if is_executable_on_path("cmake") {
+            assert_eq!(cmd, "cmake");
+            assert_eq!(args, vec!["--build", "build/Debug"]);
+        } else {
+            assert_eq!(cmd, "ninja");
+            assert_eq!(
+                args,
+                vec![
+                    "-C",
+                    temp_dir.join("build/Debug").to_string_lossy().as_ref()
+                ]
+            );
+        }
         assert_eq!(exec_dir, temp_dir);
         assert!(temp_dir.join("build/Debug/build.ninja").is_file());
     }

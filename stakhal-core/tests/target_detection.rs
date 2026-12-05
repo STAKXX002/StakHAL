@@ -58,12 +58,12 @@ fn test_detect_target_legacy_fixture() {
 
 #[test]
 fn test_detect_target_external_ref_if_present() {
-    let Some(ref_path) = common::require_external_dir(
+    let default_fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/aa_ns_stm32");
+    let ref_path = common::resolve_external_or_fixture(
         "test_detect_target_external_ref_if_present",
         "STAKHAL_TEST_AA_NS_STM32",
-    ) else {
-        return;
-    };
+        &default_fixture,
+    );
 
     let target =
         detect_target_from_project_dir(&ref_path).expect("Should detect AA_NS_STM32 for ref repo");

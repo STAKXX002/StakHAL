@@ -1271,7 +1271,7 @@ pub(crate) fn clear_box_children(bx: &gtk4::Box) {
 #[cfg(test)]
 pub(crate) mod test_support {
     use gtk4::gdk;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     pub(crate) fn require_display(test_name: &str) -> Option<gdk::Display> {
         let require = std::env::var("STAKHAL_REQUIRE_DISPLAY").as_deref() == Ok("1");
@@ -1298,43 +1298,32 @@ pub(crate) mod test_support {
         }
     }
 
-    pub(crate) fn require_external_dir(test_name: &str, env_var: &str) -> Option<PathBuf> {
-        let require = std::env::var("STAKHAL_REQUIRE_EXTERNAL").as_deref() == Ok("1");
-        match std::env::var(env_var) {
-            Ok(val) => {
-                let path = PathBuf::from(&val);
-                if path.is_dir() {
-                    return Some(path);
-                }
-                let msg = format!("{test_name}: {env_var} not set or path missing ({val})");
-                if require {
-                    panic!("STAKHAL_REQUIRE_EXTERNAL=1: {msg}");
-                }
-                eprintln!("skipping {msg}");
-                None
-            }
-            Err(_) => {
-                let msg = format!("{test_name}: {env_var} not set or path missing");
-                if require {
-                    panic!("STAKHAL_REQUIRE_EXTERNAL=1: {msg}");
-                }
-                eprintln!("skipping {msg}");
-                None
-            }
+    pub(crate) fn resolve_external_or_fixture(
+        test_name: &str,
+        env_var: &str,
+        default_fixture: &Path,
+    ) -> PathBuf {
+        let require_external = std::env::var("STAKHAL_REQUIRE_EXTERNAL").as_deref() == Ok("1");
+        if let Ok(val) = std::env::var(env_var) {
+            let path = PathBuf::from(&val);
+            assert!(
+                path.is_dir(),
+                "{test_name}: {env_var} points to missing directory ({val})"
+            );
+            return path;
         }
-    }
 
-    pub(crate) fn require_external_flag(test_name: &str, env_var: &str, expected: &str) -> bool {
-        let require = std::env::var("STAKHAL_REQUIRE_EXTERNAL").as_deref() == Ok("1");
-        if std::env::var(env_var).as_deref() == Ok(expected) {
-            return true;
-        }
-        let msg = format!("{test_name}: {env_var}!={expected}");
-        if require {
-            panic!("STAKHAL_REQUIRE_EXTERNAL=1: {msg}");
-        }
-        eprintln!("skipping {msg}");
-        false
+        assert!(
+            !require_external,
+            "STAKHAL_REQUIRE_EXTERNAL=1: {test_name}: {env_var} is not set"
+        );
+
+        assert!(
+            default_fixture.is_dir(),
+            "{test_name}: vendored fixture directory missing at {}",
+            default_fixture.display()
+        );
+        default_fixture.to_path_buf()
     }
 
     pub(crate) fn require_external_tool(test_name: &str, tool: &str, available: bool) -> bool {
