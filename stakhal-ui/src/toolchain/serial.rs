@@ -1,8 +1,10 @@
 use serialport::{available_ports, SerialPortType};
 use std::io::{Read, Write};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::thread;
 use std::time::Duration;
+
+pub const SERIAL_RX_CHANNEL_CAPACITY: usize = 512;
 
 pub const COMMON_BAUD_RATES: &[u32] = &[9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 
@@ -165,13 +167,46 @@ pub fn process_incoming_bytes(
     emitted
 }
 
+/// Enqueue an RX data line on a bounded channel without blocking the serial worker thread.
+/// When the channel is full, incoming lines are dropped and counted until space frees up,
+/// at which point a single summary line is emitted before continuing.
+pub(crate) fn send_rx_data_nonblocking(
+    event_tx: &SyncSender<SerialRxEvent>,
+    line: String,
+    dropped_lines: &mut usize,
+) -> bool {
+    if *dropped_lines > 0 {
+        let notice = format!(
+            "[SERIAL] Dropped {} RX line(s) (channel full).\n",
+            *dropped_lines
+        );
+        match event_tx.try_send(SerialRxEvent::Data(notice)) {
+            Ok(()) => *dropped_lines = 0,
+            Err(TrySendError::Full(_)) => {
+                *dropped_lines += 1;
+                return false;
+            }
+            Err(TrySendError::Disconnected(_)) => return false,
+        }
+    }
+
+    match event_tx.try_send(SerialRxEvent::Data(line)) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
+            *dropped_lines += 1;
+            false
+        }
+        Err(TrySendError::Disconnected(_)) => false,
+    }
+}
+
 /// Connects to a serial port in a background worker thread.
-/// Returns the session handle (for sending commands) and an event receiver (for receiving incoming data/status).
+/// Returns the session handle (for sending commands) and a bounded event receiver.
 pub fn spawn_serial_connection(
     port_name: String,
     baud_rate: u32,
 ) -> Result<(ActiveSerialSession, Receiver<SerialRxEvent>), String> {
-    let (event_tx, event_rx) = channel();
+    let (event_tx, event_rx) = sync_channel(SERIAL_RX_CHANNEL_CAPACITY);
     let (cmd_tx, cmd_rx) = channel();
 
     let port_res = serialport::new(&port_name, baud_rate)
@@ -201,6 +236,7 @@ pub fn spawn_serial_connection(
         let mut byte_buffer = Vec::new();
         let mut last_rx_instant = std::time::Instant::now();
         let mut running = true;
+        let mut dropped_rx_lines: usize = 0;
 
         while running {
             // Process outgoing commands from UI
@@ -233,7 +269,7 @@ pub fn spawn_serial_connection(
                     let lines =
                         process_incoming_bytes(&mut byte_buffer, &buf[..n], false, Duration::ZERO);
                     for line in lines {
-                        event_tx.send(SerialRxEvent::Data(line)).ok();
+                        send_rx_data_nonblocking(&event_tx, line, &mut dropped_rx_lines);
                     }
                 }
                 Ok(_) => {}
@@ -245,14 +281,14 @@ pub fn spawn_serial_connection(
                         last_rx_instant.elapsed(),
                     );
                     for line in lines {
-                        event_tx.send(SerialRxEvent::Data(line)).ok();
+                        send_rx_data_nonblocking(&event_tx, line, &mut dropped_rx_lines);
                     }
                 }
                 Err(e) => {
                     let lines =
                         process_incoming_bytes(&mut byte_buffer, &[], true, Duration::from_secs(1));
                     for line in lines {
-                        event_tx.send(SerialRxEvent::Data(line)).ok();
+                        send_rx_data_nonblocking(&event_tx, line, &mut dropped_rx_lines);
                     }
                     event_tx
                         .send(SerialRxEvent::Error(format!("Rx error: {}", e)))
@@ -354,5 +390,45 @@ mod tests {
         let lines_invalid = process_incoming_bytes(&mut buf, b"ok\xFFend\n", false, Duration::ZERO);
         assert_eq!(lines_invalid, vec!["ok\u{FFFD}end\n"]);
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn test_bounded_rx_channel_drops_excess_data_without_blocking() {
+        let (tx, rx) = sync_channel(4);
+        let mut dropped = 0usize;
+
+        for idx in 0..10 {
+            let queued = send_rx_data_nonblocking(&tx, format!("line-{idx}\n"), &mut dropped);
+            assert_eq!(queued, idx < 4);
+        }
+        assert_eq!(dropped, 6);
+
+        let drained: Vec<String> = (0..4)
+            .filter_map(|_| match rx.try_recv() {
+                Ok(SerialRxEvent::Data(s)) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drained,
+            vec!["line-0\n", "line-1\n", "line-2\n", "line-3\n"]
+        );
+        assert!(rx.try_recv().is_err());
+
+        // Next send emits drop summary notice and the new line cleanly
+        assert!(send_rx_data_nonblocking(
+            &tx,
+            "recovered\n".to_string(),
+            &mut dropped
+        ));
+        assert_eq!(dropped, 0);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SerialRxEvent::Data(ref msg)) if msg.contains("Dropped 6 RX line(s)")
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SerialRxEvent::Data(ref msg)) if msg == "recovered\n"
+        ));
     }
 }

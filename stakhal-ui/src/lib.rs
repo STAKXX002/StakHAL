@@ -28,18 +28,46 @@ pub(crate) fn append_log_text(view: &gtk4::TextView, text: &str) {
     view.scroll_to_mark(&mark, 0.0, true, 0.0, 1.0);
 }
 
-fn append_serial_text(view: &gtk4::TextView, scrolled: &gtk4::ScrolledWindow, text: &str) {
+pub const MAX_SERIAL_LOG_LINES: i32 = 5_000;
+
+/// Trim oldest lines from the top of `buffer` so its total line count never exceeds `max_lines`.
+pub fn trim_text_buffer_lines(buffer: &gtk4::TextBuffer, max_lines: i32) {
+    if max_lines < 1 {
+        return;
+    }
+    let line_count = buffer.line_count();
+    if line_count > max_lines {
+        let trim_to_line = line_count - max_lines;
+        let mut start = buffer.start_iter();
+        if let Some(mut cut) = buffer.iter_at_line(trim_to_line) {
+            buffer.delete(&mut start, &mut cut);
+        }
+    }
+}
+
+/// Append `text` to a serial console `TextView`, enforcing an upper line cap `max_lines`.
+pub fn append_serial_text_with_cap(
+    view: &gtk4::TextView,
+    scrolled: &gtk4::ScrolledWindow,
+    text: &str,
+    max_lines: i32,
+) {
     let vadj = scrolled.vadjustment();
     let is_at_bottom = (vadj.value() + vadj.page_size()) >= (vadj.upper() - 25.0);
 
     let buffer = view.buffer();
     let mut end_iter = buffer.end_iter();
     buffer.insert(&mut end_iter, text);
+    trim_text_buffer_lines(&buffer, max_lines);
 
     if is_at_bottom {
         let mark = buffer.create_mark(None, &buffer.end_iter(), false);
         view.scroll_to_mark(&mark, 0.0, true, 0.0, 1.0);
     }
+}
+
+pub fn append_serial_text(view: &gtk4::TextView, scrolled: &gtk4::ScrolledWindow, text: &str) {
+    append_serial_text_with_cap(view, scrolled, text, MAX_SERIAL_LOG_LINES);
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
