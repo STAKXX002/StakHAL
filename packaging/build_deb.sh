@@ -17,6 +17,15 @@ echo "============================================================"
 
 # 1. Build optimized release binary
 cd "${REPO_ROOT}"
+# rustc evaluates --remap-path-prefix from last to first (last match wins),
+# so $HOME goes first as the catch-all fallback and narrower prefixes follow.
+REMAP_FLAGS="--remap-path-prefix=${HOME}=/home/user"
+REMAP_FLAGS="${REMAP_FLAGS} --remap-path-prefix=${PWD}=/src"
+REMAP_FLAGS="${REMAP_FLAGS} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+REMAP_FLAGS="${REMAP_FLAGS} --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
+export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${REMAP_FLAGS}"
+export CFLAGS="${CFLAGS:+${CFLAGS} }-ffile-prefix-map=${HOME}=/home/user -ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=${PWD}=/src"
+
 echo "--> Compiling release binary with Cargo..."
 cargo build --release -p stakhal-ui
 
