@@ -2046,7 +2046,7 @@ mod tests {
         let mut saw_error = false;
         let mut saw_active = false;
 
-        for px in data.chunks_exact(4) {
+        for px in data.as_chunks::<4>().0 {
             let (b, g, r) = (px[0], px[1], px[2]);
             match (r, g, b) {
                 (0xF4, 0xF9, 0xFD) => saw_bg_void = true,
