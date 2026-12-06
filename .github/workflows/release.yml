@@ -6,29 +6,34 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Build & Release Debian Package
+  build:
+    name: Build Debian Package (Ubuntu 22.04)
     runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
     steps:
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config cmake \
+            dpkg-dev libgtk-4-dev libadwaita-1-dev libudev-dev
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install GTK4, Xvfb, and packaging dependencies
+      - name: Install Rust (version pinned in rust-toolchain.toml)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb dpkg-dev libudev-dev
-
-      - name: Install Rust toolchain
-        # keep in sync with rust-toolchain.toml
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.97.1
-          components: clippy, rustfmt
+          TC=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          echo "Installing Rust $TC"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$TC"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Verify Cargo.toml version matches git tag
         run: |
@@ -49,10 +54,54 @@ jobs:
 
       - name: Build Debian package
         run: |
-          TAG_VERSION="${{ github.ref_name }}"
-          TAG_VERSION="${TAG_VERSION#v}"
+          TAG_NAME="${{ github.ref_name }}"
+          TAG_VERSION="${TAG_NAME#v}"
           chmod +x ./packaging/build_deb.sh
           ./packaging/build_deb.sh "${TAG_VERSION}"
+          mkdir -p dist
+          find . -name 'stakhal_*.deb' -not -path './dist/*' -exec cp {} dist/ \;
+          ls -l dist
+
+      - name: Upload Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stakhal-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  install-test:
+    name: Install-Test Debian Package
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["22.04", "24.04"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Debian package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: stakhal-deb
+          path: dist
+
+      - name: Install-test deb on Ubuntu ${{ matrix.release }}
+        run: packaging/test_deb_container.sh "$(ls dist/stakhal_*.deb | head -n1)" ${{ matrix.release }}
+
+  publish:
+    name: Create GitHub Release
+    needs: install-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Debian package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: stakhal-deb
+          path: dist
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
