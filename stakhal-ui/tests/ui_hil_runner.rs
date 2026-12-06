@@ -448,7 +448,7 @@ fn render_hil_running_preview(out_path: &str) {
     );
 
     let win = adw::Window::builder()
-        .title("StakHAL v0.5.0")
+        .title("StakHAL v0.5.1")
         .default_width(1280)
         .default_height(820)
         .content(&panel.serial_panel_box)
