@@ -30,17 +30,20 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$TC" -c clippy -c rustfmt
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
+      - name: Print GTK and libadwaita versions
+        run: pkg-config --modversion gtk4 libadwaita-1
+
       - name: Format and lint
         run: |
           cargo --version
           cargo fmt --check
           cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Tests under Xvfb
+      - name: Tests under Xvfb (all failures reported)
         env:
           GDK_BACKEND: x11
           STAKHAL_REQUIRE_DISPLAY: "1"
-        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace -- --test-threads=1
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace --no-fail-fast -- --test-threads=1
 
       - name: Build deb
         run: |
