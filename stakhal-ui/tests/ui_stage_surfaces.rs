@@ -5,7 +5,7 @@ use gtk4::glib;
 use gtk4::gsk;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use stakhal_ui::{apply_skin, build_css, ui};
+use stakhal_ui::{apply_skin, build_css, build_css_for, ui};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -98,8 +98,14 @@ fn test_stage_css_parses_cleanly_and_colors_adwaita_surfaces() {
     stakhal_ui::ui::load_css(&provider, &build_css(&ui::tokens::Palette::STAGE));
     assert!(
         parse_errors.borrow().is_empty(),
-        "STAGE CSS parse errors (including mix() and :root): {:?}",
+        "STAGE CSS parse errors (GTK 4.{}): {:?}",
+        gtk4::minor_version(),
         parse_errors.borrow()
+    );
+    let stage_416 = build_css_for(&ui::tokens::Palette::STAGE, 16);
+    assert!(
+        stage_416.contains(":root {") && stage_416.contains("var(--disabled-opacity)"),
+        "GTK >= 4.16 Stage CSS must emit :root and var(--disabled-opacity)"
     );
 
     gtk4::style_context_add_provider_for_display(
