@@ -1,0 +1,101 @@
+name: ubuntu-compat
+
+on:
+  push:
+    branches: [feat/ubuntu-22-04]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: ubuntu:${{ matrix.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["22.04", "24.04"]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config cmake \
+            dpkg-dev xvfb xauth fonts-dejavu-core libgl1-mesa-dri \
+            libgtk-4-dev libadwaita-1-dev libudev-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (version pinned in rust-toolchain.toml)
+        run: |
+          TC=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          echo "Installing Rust $TC"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$TC" -c clippy -c rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Print GTK and libadwaita versions
+        run: pkg-config --modversion gtk4 libadwaita-1
+
+      - name: Format and lint
+        run: |
+          cargo --version
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests under Xvfb (all failures reported)
+        env:
+          GDK_BACKEND: x11
+          STAKHAL_REQUIRE_DISPLAY: "1"
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace --no-fail-fast -- --test-threads=1
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config cmake \
+            dpkg-dev libgtk-4-dev libadwaita-1-dev libudev-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (version pinned in rust-toolchain.toml)
+        run: |
+          TC=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$TC"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build deb
+        run: |
+          packaging/build_deb.sh
+          mkdir -p dist
+          find . -name 'stakhal_*.deb' -not -path './dist/*' -exec cp {} dist/ \;
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stakhal-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  install-test:
+    needs: package
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["22.04", "24.04"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: stakhal-deb
+          path: dist
+      - name: Install-test deb on Ubuntu ${{ matrix.release }}
+        run: packaging/test_deb_container.sh "$(ls dist/stakhal_*.deb | head -n1)" ${{ matrix.release }}

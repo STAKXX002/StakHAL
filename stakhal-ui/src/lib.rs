@@ -202,7 +202,13 @@ pub fn run_with_target(target_override: Option<String>) {
     app.run_with_args(&["stakhal-ui"]);
 }
 
+const STAGE_DISABLED_OPACITY_PCT: u32 = 75;
+
 pub fn build_css(p: &ui::tokens::Palette) -> String {
+    build_css_for(p, gtk4::minor_version())
+}
+
+pub fn build_css_for(p: &ui::tokens::Palette, gtk_minor: u32) -> String {
     let bg_raised = if *p == ui::tokens::Palette::DEFAULT {
         "#1a2026"
     } else {
@@ -448,6 +454,44 @@ dropdown button {{
         let gold_deep = p.gold_deep.hex();
         let sky = p.sky.hex();
         let azure = p.azure.hex();
+        let root_vars_block = if gtk_minor >= 16 {
+            format!(
+                r#"
+:root {{
+    --window-bg-color: @window_bg_color;
+    --window-fg-color: @window_fg_color;
+    --view-bg-color: @view_bg_color;
+    --view-fg-color: @view_fg_color;
+    --headerbar-bg-color: @headerbar_bg_color;
+    --headerbar-fg-color: @headerbar_fg_color;
+    --headerbar-border-color: @headerbar_border_color;
+    --headerbar-backdrop-color: @headerbar_backdrop_color;
+    --headerbar-shade-color: alpha(@gold, 0.25);
+    --card-bg-color: @card_bg_color;
+    --card-fg-color: @card_fg_color;
+    --dialog-bg-color: @dialog_bg_color;
+    --dialog-fg-color: @dialog_fg_color;
+    --popover-bg-color: @popover_bg_color;
+    --popover-fg-color: @popover_fg_color;
+    --accent-bg-color: @accent_bg_color;
+    --accent-fg-color: @accent_fg_color;
+    --accent-color: @accent_color;
+    --dim-opacity: 100%;
+    --disabled-opacity: {STAGE_DISABLED_OPACITY_PCT}%;
+}}
+"#
+            )
+        } else {
+            String::new()
+        };
+        let disabled_filter_rule = if gtk_minor >= 16 {
+            "filter: Opacity(var(--disabled-opacity));".to_string()
+        } else {
+            format!(
+                "filter: opacity({:.2});",
+                f64::from(STAGE_DISABLED_OPACITY_PCT) / 100.0
+            )
+        };
         css.push_str(&format!(
             r#"
 @define-color bg_raised {bg_raised};
@@ -494,30 +538,7 @@ dropdown button {{
 @define-color accent_bg_color @accent;
 @define-color accent_fg_color @bg_void;
 @define-color accent_color @accent;
-
-:root {{
-    --window-bg-color: @window_bg_color;
-    --window-fg-color: @window_fg_color;
-    --view-bg-color: @view_bg_color;
-    --view-fg-color: @view_fg_color;
-    --headerbar-bg-color: @headerbar_bg_color;
-    --headerbar-fg-color: @headerbar_fg_color;
-    --headerbar-border-color: @headerbar_border_color;
-    --headerbar-backdrop-color: @headerbar_backdrop_color;
-    --headerbar-shade-color: alpha(@gold, 0.25);
-    --card-bg-color: @card_bg_color;
-    --card-fg-color: @card_fg_color;
-    --dialog-bg-color: @dialog_bg_color;
-    --dialog-fg-color: @dialog_fg_color;
-    --popover-bg-color: @popover_bg_color;
-    --popover-fg-color: @popover_fg_color;
-    --accent-bg-color: @accent_bg_color;
-    --accent-fg-color: @accent_fg_color;
-    --accent-color: @accent_color;
-    --dim-opacity: 100%;
-    --disabled-opacity: 75%;
-}}
-
+{root_vars_block}
 window, dialog {{
     background-color: @bg_void;
     background-image: linear-gradient(180deg, @bg_panel 0%, mix(@bg_void, @azure, 0.28) 100%);
@@ -764,7 +785,7 @@ dropdown button:focus-within {{
 
 button.flat:disabled,
 button.stakhal-btn.flat:disabled {{
-    filter: Opacity(var(--disabled-opacity));
+    {disabled_filter_rule}
 }}
 
 button.stakhal-btn,
@@ -905,7 +926,7 @@ headerbar:backdrop {{
 
 pub fn apply_skin(provider: &gtk4::CssProvider, palette: ui::tokens::Palette) {
     ui::tokens::set_palette(palette);
-    provider.load_from_string(&build_css(&palette));
+    ui::load_css(provider, &build_css(&palette));
     if adw::is_initialized() {
         let scheme = if palette == ui::tokens::Palette::STAGE {
             adw::ColorScheme::ForceLight
@@ -2494,7 +2515,7 @@ dropdown button {
     #[test]
     fn test_build_css_stage_contains_adwaita_overrides_and_uses_text_strong() {
         let stage = ui::tokens::Palette::STAGE;
-        let css = build_css(&stage);
+        let css = build_css_for(&stage, 16);
 
         assert!(
             !css.contains("color: #ffffff;"),
@@ -2546,7 +2567,7 @@ dropdown button {
 
     #[test]
     fn test_build_css_stage_contrast_fixes() {
-        let css = build_css(&ui::tokens::Palette::STAGE);
+        let css = build_css_for(&ui::tokens::Palette::STAGE, 16);
         for needle in [
             "--dim-opacity: 100%;",
             "--disabled-opacity: 75%;",
@@ -2585,6 +2606,42 @@ dropdown button {
         assert!(
             !def.contains("toast {"),
             "DEFAULT CSS must remain unchanged"
+        );
+    }
+
+    #[test]
+    fn test_build_css_for_pre_4_16_omits_custom_properties() {
+        let stage_15 = build_css_for(&ui::tokens::Palette::STAGE, 15);
+        assert!(
+            !stage_15.contains(":root"),
+            "GTK < 4.16 Stage CSS must omit :root"
+        );
+        assert!(
+            !stage_15.contains("var("),
+            "GTK < 4.16 Stage CSS must omit var()"
+        );
+        assert!(
+            !stage_15.contains("--"),
+            "GTK < 4.16 Stage CSS must omit custom properties (--*)"
+        );
+        assert!(
+            stage_15.contains("filter: opacity(0.75);"),
+            "GTK < 4.16 Stage CSS must emit literal opacity filter"
+        );
+        assert_eq!(
+            build_css_for(&ui::tokens::Palette::STAGE, 6),
+            stage_15,
+            "GTK 4.6 Stage CSS must match GTK 4.15 Stage CSS"
+        );
+        assert_eq!(
+            build_css_for(&ui::tokens::Palette::STAGE, 14),
+            stage_15,
+            "GTK 4.14 Stage CSS must match GTK 4.15 Stage CSS"
+        );
+        assert_eq!(
+            build_css_for(&ui::tokens::Palette::DEFAULT, 15),
+            build_css_for(&ui::tokens::Palette::DEFAULT, 16),
+            "DEFAULT CSS must be identical for GTK 4.15 and 4.16"
         );
     }
 

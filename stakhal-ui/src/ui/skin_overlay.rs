@@ -921,7 +921,7 @@ impl SkinOverlayController {
                 section.start_location().line_bytes() + 1
             );
         });
-        morph_provider.load_from_string(&morph_frame_css(&from_pal, &to_pal, 0.0));
+        crate::ui::load_css(&morph_provider, &morph_frame_css(&from_pal, &to_pal, 0.0));
         let display = gtk4::prelude::WidgetExt::display(&self.0.window);
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -977,7 +977,10 @@ impl SkinOverlayController {
                 let canvas_t = morph_tier_progress(linear_t, 0.12, 0.85);
                 tokens::set_palette(tokens::Palette::lerp(&from_pal, &to_pal, canvas_t));
                 ctrl_tick.redraw_palettes();
-                morph_provider.load_from_string(&morph_frame_css(&from_pal, &to_pal, linear_t));
+                crate::ui::load_css(
+                    &morph_provider,
+                    &morph_frame_css(&from_pal, &to_pal, linear_t),
+                );
             }
 
             glib::ControlFlow::Continue

@@ -1,7 +1,6 @@
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
-use libadwaita::prelude::*;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -77,12 +76,6 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
         let diff_preview =
             toolchain::traceability::generate_traceability_diff_preview_for_target(&main_c_path, &target);
 
-        let dialog = adw::MessageDialog::builder()
-            .heading("Enable Build Traceability")
-            .body("StakHAL can insert the build-info header include and boot banner printf into CubeMX user code regions in main.c.\n\nReview the exact changes below before applying:")
-            .transient_for(&widgets_trace.window)
-            .build();
-
         let preview_view = gtk4::TextView::builder()
             .editable(false)
             .cursor_visible(false)
@@ -101,50 +94,102 @@ pub fn setup_build_flash_handlers(state: &Rc<RefCell<AppState>>, widgets: &Rc<Ap
             .css_classes(vec!["card".to_string()])
             .build();
 
-        dialog.set_extra_child(Some(&preview_scrolled));
-
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("confirm", "Enable & Insert");
-        dialog.set_response_appearance("confirm", adw::ResponseAppearance::Suggested);
-
         let state_dlg = Rc::clone(&state_trace);
         let widgets_dlg = Rc::clone(&widgets_trace);
         let dir_clone = project_dir.clone();
         let main_c_clone = main_c_path.clone();
         let target_clone = target.clone();
 
-        dialog.connect_response(None, move |_, resp| {
-            if resp == "confirm" {
-                match toolchain::traceability::insert_traceability_into_source_for_target(
-                    &main_c_clone,
-                    &dir_clone,
-                    &target_clone,
-                ) {
-                    Ok(()) => {
-                        append_log_text(
-                            &widgets_dlg.build_log_view,
-                            &format!("[TRACEABILITY] Successfully inserted build info into {}", main_c_clone.display()),
-                        );
-                        widgets_dlg.toast_overlay.add_toast(
-                            adw::Toast::new("Build traceability enabled in main.c")
-                        );
-                        update_traceability_ui(&state_dlg, &widgets_dlg);
-                    }
-                    Err(err) => {
-                        append_log_text(
-                            &widgets_dlg.build_log_view,
-                            &format!("[TRACEABILITY ERROR] Failed to insert build info: {}", err),
-                        );
-                        widgets_dlg.toast_overlay.add_toast(
-                            adw::Toast::new(&format!("Error: {}", err))
-                        );
+        present_message_dialog(
+            &widgets_trace.window,
+            "Enable Build Traceability",
+            "StakHAL can insert the build-info header include and boot banner printf into CubeMX user code regions in main.c.\n\nReview the exact changes below before applying:",
+            Some(preview_scrolled.upcast_ref()),
+            &[
+                ("Cancel", gtk4::ResponseType::Cancel),
+                ("Enable & Insert", gtk4::ResponseType::Accept),
+            ],
+            Some(gtk4::ResponseType::Accept),
+            move |resp| {
+                if resp == gtk4::ResponseType::Accept {
+                    match toolchain::traceability::insert_traceability_into_source_for_target(
+                        &main_c_clone,
+                        &dir_clone,
+                        &target_clone,
+                    ) {
+                        Ok(()) => {
+                            append_log_text(
+                                &widgets_dlg.build_log_view,
+                                &format!(
+                                    "[TRACEABILITY] Successfully inserted build info into {}",
+                                    main_c_clone.display()
+                                ),
+                            );
+                            widgets_dlg.toast_overlay.add_toast(
+                                adw::Toast::new("Build traceability enabled in main.c"),
+                            );
+                            update_traceability_ui(&state_dlg, &widgets_dlg);
+                        }
+                        Err(err) => {
+                            append_log_text(
+                                &widgets_dlg.build_log_view,
+                                &format!("[TRACEABILITY ERROR] Failed to insert build info: {}", err),
+                            );
+                            widgets_dlg
+                                .toast_overlay
+                                .add_toast(adw::Toast::new(&format!("Error: {}", err)));
+                        }
                     }
                 }
-            }
-        });
-
-        dialog.present();
+            },
+        );
     });
+}
+
+fn present_message_dialog<S, F>(
+    parent: &adw::ApplicationWindow,
+    heading: &str,
+    body: &str,
+    extra_child: Option<&gtk4::Widget>,
+    responses: &[(S, gtk4::ResponseType)],
+    suggested_response: Option<gtk4::ResponseType>,
+    on_response: F,
+) where
+    S: AsRef<str>,
+    F: Fn(gtk4::ResponseType) + 'static,
+{
+    let dialog = gtk4::MessageDialog::builder()
+        .text(heading)
+        .secondary_text(body)
+        .buttons(gtk4::ButtonsType::None)
+        .modal(true)
+        .transient_for(parent)
+        .build();
+
+    if let Some(child) = extra_child {
+        if let Ok(area) = dialog.message_area().downcast::<gtk4::Box>() {
+            area.append(child);
+        }
+    }
+
+    for (label, response_id) in responses {
+        dialog.add_button(label.as_ref(), *response_id);
+    }
+
+    if let Some(suggested) = suggested_response {
+        if let Some(widget) = dialog.widget_for_response(suggested) {
+            widget.add_css_class("suggested-action");
+        }
+    }
+
+    // Keep the dialog alive until a response arrives, then destroy and release it.
+    let dialog_holder = Rc::new(RefCell::new(Some(dialog.clone())));
+    dialog.connect_response(move |d, resp| {
+        let _keep_alive = dialog_holder.borrow_mut().take();
+        d.destroy();
+        on_response(resp);
+    });
+    dialog.present();
 }
 
 fn finish_build_pipeline_idle(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
@@ -472,24 +517,36 @@ fn run_build_stage(
                                 StatusKind::Active,
                             );
 
-                            let dialog = adw::MessageDialog::builder()
-                                .heading("Multiple Build Artifacts Found")
-                                .body("Please select which binary to flash:")
-                                .transient_for(&widgets_timer.window)
-                                .build();
-                            for (idx, c) in candidates.iter().enumerate() {
-                                let name = c.file_name().unwrap_or_default().to_string_lossy();
-                                dialog.add_response(&idx.to_string(), &name);
-                            }
-                            dialog.add_response("cancel", "Cancel");
+                            let mut responses: Vec<(String, gtk4::ResponseType)> = candidates
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(idx, c)| {
+                                    u16::try_from(idx).ok().map(|id| {
+                                        let name = c
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned();
+                                        (name, gtk4::ResponseType::Other(id))
+                                    })
+                                })
+                                .collect();
+                            responses.push(("Cancel".to_string(), gtk4::ResponseType::Cancel));
+
                             let state_dlg = Rc::clone(&state_timer);
                             let widgets_dlg = Rc::clone(&widgets_timer);
                             let cand_clone = candidates.clone();
                             let dir_clone = dir_timer.clone();
-                            dialog.connect_response(None, move |_, resp| {
-                                if resp != "cancel" {
-                                    if let Ok(idx) = resp.parse::<usize>() {
-                                        if let Some(chosen) = cand_clone.get(idx) {
+                            present_message_dialog(
+                                &widgets_timer.window,
+                                "Multiple Build Artifacts Found",
+                                "Please select which binary to flash:",
+                                None,
+                                &responses,
+                                None,
+                                move |resp| {
+                                    if let gtk4::ResponseType::Other(idx) = resp {
+                                        if let Some(chosen) = cand_clone.get(idx as usize) {
                                             append_log_text(
                                                 &widgets_dlg.build_log_view,
                                                 &format!(
@@ -506,27 +563,18 @@ fn run_build_stage(
                                             return;
                                         }
                                     }
-                                }
-                                append_log_text(
-                                    &widgets_dlg.build_log_view,
-                                    "[ARTIFACT] Operation cancelled by user.",
-                                );
-                                update_build_status(
-                                    &widgets_dlg.lbl_build_status,
-                                    "CANCELLED",
-                                    StatusKind::Idle,
-                                );
-                                let has_build_system = {
-                                    let st = state_dlg.borrow();
-                                    let mut bt = st.build_trace.borrow_mut();
-                                    bt.build_in_progress = false;
-                                    bt.has_build_system
-                                };
-                                widgets_dlg.btn_build.set_sensitive(has_build_system);
-                                widgets_dlg.btn_build_flash.set_sensitive(has_build_system);
-                                update_traceability_ui(&state_dlg, &widgets_dlg);
-                            });
-                            dialog.present();
+                                    append_log_text(
+                                        &widgets_dlg.build_log_view,
+                                        "[ARTIFACT] Operation cancelled by user.",
+                                    );
+                                    update_build_status(
+                                        &widgets_dlg.lbl_build_status,
+                                        "CANCELLED",
+                                        StatusKind::Idle,
+                                    );
+                                    finish_build_pipeline_idle(&state_dlg, &widgets_dlg);
+                                },
+                            );
                         } else {
                             update_build_status(
                                 &widgets_timer.lbl_build_status,
@@ -804,16 +852,16 @@ pub fn run_probe_detection_and_flash(
                     StatusKind::Active,
                 );
 
-                let dialog = adw::MessageDialog::builder()
-                    .heading("Multiple ST-Link Probes Detected")
-                    .body("Please select which ST-Link probe to flash:")
-                    .transient_for(&widgets.window)
-                    .build();
-
-                for (idx, p) in probes.iter().enumerate() {
-                    dialog.add_response(&idx.to_string(), &p.display_label());
-                }
-                dialog.add_response("cancel", "Cancel");
+                let mut responses: Vec<(String, gtk4::ResponseType)> = probes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, p)| {
+                        u16::try_from(idx)
+                            .ok()
+                            .map(|id| (p.display_label(), gtk4::ResponseType::Other(id)))
+                    })
+                    .collect();
+                responses.push(("Cancel".to_string(), gtk4::ResponseType::Cancel));
 
                 let state_dlg = Rc::clone(state);
                 let widgets_dlg = Rc::clone(widgets);
@@ -821,10 +869,16 @@ pub fn run_probe_detection_and_flash(
                 let artifact_clone = artifact.clone();
                 let dir_clone = project_dir.clone();
 
-                dialog.connect_response(None, move |_, resp| {
-                    if resp != "cancel" {
-                        if let Ok(idx) = resp.parse::<usize>() {
-                            if let Some(chosen) = probes_clone.get(idx) {
+                present_message_dialog(
+                    &widgets.window,
+                    "Multiple ST-Link Probes Detected",
+                    "Please select which ST-Link probe to flash:",
+                    None,
+                    &responses,
+                    None,
+                    move |resp| {
+                        if let gtk4::ResponseType::Other(idx) = resp {
+                            if let Some(chosen) = probes_clone.get(idx as usize) {
                                 append_log_text(
                                     &widgets_dlg.build_log_view,
                                     &format!("[PROBE] Selected target: {}", chosen.display_label()),
@@ -839,27 +893,18 @@ pub fn run_probe_detection_and_flash(
                                 return;
                             }
                         }
-                    }
-                    append_log_text(
-                        &widgets_dlg.build_log_view,
-                        "[PROBE] Flashing cancelled by user.",
-                    );
-                    update_build_status(
-                        &widgets_dlg.lbl_build_status,
-                        "CANCELLED",
-                        StatusKind::Idle,
-                    );
-                    let has_build_system = {
-                        let st = state_dlg.borrow();
-                        let mut bt = st.build_trace.borrow_mut();
-                        bt.build_in_progress = false;
-                        bt.has_build_system
-                    };
-                    widgets_dlg.btn_build.set_sensitive(has_build_system);
-                    widgets_dlg.btn_build_flash.set_sensitive(has_build_system);
-                    update_traceability_ui(&state_dlg, &widgets_dlg);
-                });
-                dialog.present();
+                        append_log_text(
+                            &widgets_dlg.build_log_view,
+                            "[PROBE] Flashing cancelled by user.",
+                        );
+                        update_build_status(
+                            &widgets_dlg.lbl_build_status,
+                            "CANCELLED",
+                            StatusKind::Idle,
+                        );
+                        finish_build_pipeline_idle(&state_dlg, &widgets_dlg);
+                    },
+                );
             }
         }
         Err(err) => {

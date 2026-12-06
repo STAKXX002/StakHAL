@@ -65,7 +65,8 @@ fn ensure_hil_estop_css() {
     if let Some(display) = gtk4::gdk::Display::default() {
         HIL_ESTOP_CSS_ONCE.call_once(|| {
             let provider = gtk4::CssProvider::new();
-            provider.load_from_string(
+            crate::ui::load_css(
+                &provider,
                 "button.hil-big-estop { \
                    background-color: rgba(229, 72, 77, 0.24); \
                    border: 2px solid #E5484D; \

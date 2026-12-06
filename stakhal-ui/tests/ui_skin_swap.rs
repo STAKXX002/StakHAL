@@ -22,12 +22,12 @@ fn test_skin_swap_resolved_color() {
     let win = gtk4::Window::new();
     win.present();
     while glib::MainContext::default().iteration(false) {}
-    let color_default = win.color();
+    let color_default = win.style_context().color();
 
     apply_skin(&provider, ui::tokens::Palette::STAGE);
     assert_eq!(ui::tokens::palette(), ui::tokens::Palette::STAGE);
     while glib::MainContext::default().iteration(false) {}
-    let color_stage = win.color();
+    let color_stage = win.style_context().color();
 
     assert_ne!(
         color_default, color_stage,

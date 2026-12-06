@@ -1926,7 +1926,7 @@ mod tests {
         let mut saw_azure_ribbon = false;
         let mut saw_gold_ribbon = false;
         // ARGB32 on little-endian stores bytes B, G, R, A
-        for px in data.chunks_exact(4) {
+        for px in data.as_chunks::<4>().0 {
             let (b, g, r) = (px[0], px[1], px[2]);
             if r == 0xF4 && g == 0xF9 && b == 0xFD {
                 saw_bg_void = true;
@@ -2162,7 +2162,7 @@ mod tests {
         let data = s_pulse.data().expect("pulse pixels");
         let mut saw_gold_deep = false;
         let mut saw_accent = false;
-        for px in data.chunks_exact(4) {
+        for px in data.as_chunks::<4>().0 {
             let (b, g, r) = (px[0], px[1], px[2]);
             // Zoomed-out 2px stroke over accent trail blends slightly under Cairo AA
             if (r as i32 - 0xA8).abs() <= 16
@@ -2198,7 +2198,7 @@ mod tests {
         s_def_pulse.flush();
         let def_data = s_def_pulse.data().expect("default pulse pixels");
         assert!(
-            !def_data.chunks_exact(4).any(|px| {
+            !def_data.as_chunks::<4>().0.iter().any(|px| {
                 (px[2] as i32 - 0xA8).abs() <= 16
                     && (px[1] as i32 - 0x77).abs() <= 16
                     && (px[0] as i32 - 0x0F).abs() <= 16

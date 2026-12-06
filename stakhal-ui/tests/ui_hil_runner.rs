@@ -277,9 +277,10 @@ fn test_hil_panel_step_builder_and_fault_abort_flow() {
 
 fn render_hil_running_preview(out_path: &str) {
     let provider = gtk4::CssProvider::new();
-    provider.load_from_string(&stakhal_ui::build_css(
-        &stakhal_ui::ui::tokens::Palette::DEFAULT,
-    ));
+    stakhal_ui::ui::load_css(
+        &provider,
+        &stakhal_ui::build_css(&stakhal_ui::ui::tokens::Palette::DEFAULT),
+    );
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
             &display,
