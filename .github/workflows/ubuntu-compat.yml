@@ -7,9 +7,13 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-2204:
+  test:
     runs-on: ubuntu-latest
-    container: ubuntu:22.04
+    container: ubuntu:${{ matrix.release }}
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["22.04", "24.04"]
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
@@ -45,6 +49,28 @@ jobs:
           STAKHAL_REQUIRE_DISPLAY: "1"
         run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace --no-fail-fast -- --test-threads=1
 
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install system packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config cmake \
+            dpkg-dev libgtk-4-dev libadwaita-1-dev libudev-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (version pinned in rust-toolchain.toml)
+        run: |
+          TC=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$TC"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Build deb
         run: |
           packaging/build_deb.sh
@@ -59,7 +85,7 @@ jobs:
           if-no-files-found: error
 
   install-test:
-    needs: build-2204
+    needs: package
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
