@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,6 +37,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Verify Cargo.toml version matches git tag
+        if: github.ref_type == 'tag'
         run: |
           TAG_NAME="${{ github.ref_name }}"
           TAG_VERSION="${TAG_NAME#v}"
@@ -54,10 +56,15 @@ jobs:
 
       - name: Build Debian package
         run: |
-          TAG_NAME="${{ github.ref_name }}"
-          TAG_VERSION="${TAG_NAME#v}"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG_NAME="${{ github.ref_name }}"
+            BUILD_VERSION="${TAG_NAME#v}"
+          else
+            BUILD_VERSION=$(grep -m 1 '^version =' stakhal-ui/Cargo.toml | cut -d '"' -f 2)
+            echo "Dry-run build using Cargo.toml version: ${BUILD_VERSION}"
+          fi
           chmod +x ./packaging/build_deb.sh
-          ./packaging/build_deb.sh "${TAG_VERSION}"
+          ./packaging/build_deb.sh "${BUILD_VERSION}"
           mkdir -p dist
           find . -name 'stakhal_*.deb' -not -path './dist/*' -exec cp {} dist/ \;
           ls -l dist
@@ -93,6 +100,7 @@ jobs:
   publish:
     name: Create GitHub Release
     needs: install-test
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
