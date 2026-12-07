@@ -25,7 +25,7 @@ jobs:
             dpkg-dev xvfb xauth fonts-dejavu-core libgl1-mesa-dri \
             libgtk-4-dev libadwaita-1-dev libudev-dev
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust (version pinned in rust-toolchain.toml)
         run: |
@@ -63,7 +63,7 @@ jobs:
             ca-certificates curl git build-essential pkg-config cmake \
             dpkg-dev libgtk-4-dev libadwaita-1-dev libudev-dev
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust (version pinned in rust-toolchain.toml)
         run: |
@@ -78,7 +78,7 @@ jobs:
           find . -name 'stakhal_*.deb' -not -path './dist/*' -exec cp {} dist/ \;
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: stakhal-deb
           path: dist/*.deb
@@ -92,8 +92,8 @@ jobs:
       matrix:
         release: ["22.04", "24.04"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: stakhal-deb
           path: dist
