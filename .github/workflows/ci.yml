@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install GTK4 and Xvfb dependencies
         run: |
@@ -39,7 +39,7 @@ jobs:
           STAKHAL_REQUIRE_DISPLAY: "1"
 
       - name: Upload rendered window artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: rendered-windows
