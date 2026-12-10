@@ -13,6 +13,10 @@ pub struct ProjectState {
     pub discovered_main_c: Option<PathBuf>,
     pub loaded_project: Option<Project>,
     pub target_override: Option<String>,
+    pub loaded_git_context: Option<stakhal_core::source::GitContext>,
+    pub current_git_context: Option<stakhal_core::source::GitContext>,
+    pub local_branches: Vec<String>,
+    pub git_refresh_gen: u64,
 }
 
 /// Domain cell: compilation pipeline, flashing progress, and build traceability

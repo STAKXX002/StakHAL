@@ -28,6 +28,10 @@ pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &
         {
             let mut proj = st.project.borrow_mut();
             proj.project_dir = Some(dir.to_path_buf());
+            proj.loaded_git_context = None;
+            proj.current_git_context = None;
+            proj.local_branches.clear();
+            proj.git_refresh_gen = proj.git_refresh_gen.wrapping_add(1);
             match &discovery_res {
                 Ok((ioc_path, main_c_path)) => {
                     proj.discovered_ioc = Some(ioc_path.clone());
@@ -74,6 +78,43 @@ pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &
     }
 
     update_traceability_ui(state, widgets);
+    refresh_git_context_async(dir, false, state);
+}
+
+/// Asynchronously read `GitContext` and branch list on a worker thread and store it in
+/// `ProjectState`, discarding stale results if `project_dir` changed while running.
+pub fn refresh_git_context_async(
+    dir: &Path,
+    update_loaded_baseline: bool,
+    state: &Rc<RefCell<AppState>>,
+) {
+    let dir_buf = dir.to_path_buf();
+    let expected_gen = {
+        let st = state.borrow();
+        let mut proj = st.project.borrow_mut();
+        proj.git_refresh_gen = proj.git_refresh_gen.wrapping_add(1);
+        proj.git_refresh_gen
+    };
+
+    let state_cb = Rc::clone(state);
+    let expected_dir = dir_buf.clone();
+    toolchain::git::spawn_git_task(
+        move || toolchain::git::read_project_git_snapshot(&dir_buf),
+        move |snapshot| {
+            let st = state_cb.borrow();
+            let mut proj = st.project.borrow_mut();
+            if proj.git_refresh_gen != expected_gen
+                || proj.project_dir.as_deref() != Some(expected_dir.as_path())
+            {
+                return;
+            }
+            proj.current_git_context = snapshot.context.clone();
+            if update_loaded_baseline {
+                proj.loaded_git_context = snapshot.context;
+            }
+            proj.local_branches = snapshot.branches;
+        },
+    );
 }
 
 pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
@@ -115,6 +156,7 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
     match load_project(&ioc_path, &main_c_path) {
         Ok(project) => {
             apply_loaded_project(project, &main_c_path, state, widgets);
+            refresh_git_context_async(&dir_path, true, state);
         }
 
         Err(err) => {
