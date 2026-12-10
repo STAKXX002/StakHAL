@@ -481,6 +481,40 @@ fn proceed_configure_and_build(
     );
 }
 
+/// Format a concise Git context header line printed to the build console before compiling
+/// or flashing.
+pub fn format_git_console_banner(
+    stage: &str,
+    git_ctx: Option<&stakhal_core::source::GitContext>,
+) -> String {
+    match git_ctx {
+        Some(ctx) => {
+            let dirty_word = if ctx.dirty {
+                "YES (uncommitted changes)"
+            } else {
+                "no"
+            };
+            let ab = match (ctx.ahead, ctx.behind) {
+                (Some(a), Some(b)) if a > 0 || b > 0 => format!(" | Ahead/Behind: +{a}/-{b}"),
+                _ => String::new(),
+            };
+            format!(
+                "[GIT {}] Branch: {} | Commit: {} ({}) | Dirty: {}{}",
+                stage,
+                ctx.branch_or_detached_label(),
+                ctx.short_hash,
+                ctx.full_hash,
+                dirty_word,
+                ab
+            )
+        }
+        None => format!(
+            "[GIT {}] Repository: none (non-git project directory)",
+            stage
+        ),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_build_stage(
     cmd: String,
@@ -492,6 +526,20 @@ fn run_build_stage(
     state: &Rc<RefCell<AppState>>,
     widgets: &Rc<AppWidgets>,
 ) {
+    // Snapshot and record the latest Git context for this build so compile & serial banner
+    // checks know exact branch, commit, and dirty status.
+    let git_ctx_snapshot = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        let ctx = proj
+            .current_git_context
+            .clone()
+            .or_else(|| proj.loaded_git_context.clone());
+        drop(proj);
+        st.build_trace.borrow_mut().last_build_git_context = ctx.clone();
+        ctx
+    };
+
     // Generate build-info header before invoking compiler
     let target_override = state.borrow().project.borrow().target_override.clone();
     let target = toolchain::traceability::resolve_target_for_project_with_override(
@@ -522,6 +570,10 @@ fn run_build_stage(
     append_log_text(
         &widgets.build_log_view,
         "============================================================",
+    );
+    append_log_text(
+        &widgets.build_log_view,
+        &format_git_console_banner("PRE-BUILD", git_ctx_snapshot.as_ref()),
     );
     append_log_text(
         &widgets.build_log_view,
@@ -1110,11 +1162,25 @@ pub fn run_flash_stage(
     }
 
     let (cmd, args) = toolchain::flasher::build_flash_command(probe_serial.as_deref(), &artifact);
+    let git_ctx_for_flash = {
+        let st = state.borrow();
+        let bt_ctx = st.build_trace.borrow().last_build_git_context.clone();
+        bt_ctx.or_else(|| {
+            let proj = st.project.borrow();
+            proj.current_git_context
+                .clone()
+                .or_else(|| proj.loaded_git_context.clone())
+        })
+    };
 
     update_build_status(&widgets.lbl_build_status, "FLASHING...", StatusKind::Active);
     append_log_text(
         &widgets.build_log_view,
         "\n============================================================",
+    );
+    append_log_text(
+        &widgets.build_log_view,
+        &format_git_console_banner("PRE-FLASH", git_ctx_for_flash.as_ref()),
     );
     append_log_text(
         &widgets.build_log_view,
@@ -1213,4 +1279,33 @@ pub fn run_flash_stage(
 
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_git_console_banner() {
+        let non_git = format_git_console_banner("PRE-BUILD", None);
+        assert!(non_git.contains("[GIT PRE-BUILD]"));
+        assert!(non_git.contains("non-git"));
+
+        let ctx = stakhal_core::source::GitContext {
+            repo_root: PathBuf::from("/tmp/repo"),
+            branch: Some("feat/serial-link".to_string()),
+            detached: false,
+            short_hash: "a1b2c3d".to_string(),
+            full_hash: "a1b2c3d4e5f60000".to_string(),
+            dirty: true,
+            ahead: Some(1),
+            behind: Some(0),
+        };
+        let dirty_line = format_git_console_banner("PRE-FLASH", Some(&ctx));
+        assert!(dirty_line.contains("[GIT PRE-FLASH]"));
+        assert!(dirty_line.contains("Branch: feat/serial-link"));
+        assert!(dirty_line.contains("Commit: a1b2c3d (a1b2c3d4e5f60000)"));
+        assert!(dirty_line.contains("Dirty: YES"));
+        assert!(dirty_line.contains("+1/-0"));
+    }
 }

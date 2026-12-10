@@ -30,6 +30,7 @@ pub struct BuildTraceState {
     pub is_traceability_enabled: bool,
     pub captured_build_hash: Option<String>,
     pub is_captured_hash_dirty: bool,
+    pub last_build_git_context: Option<stakhal_core::source::GitContext>,
     pub traceability_verify_start: Option<std::time::Instant>,
     pub flash_verify_start: Option<std::time::Instant>,
     pub traceability_was_matched: bool,
