@@ -393,24 +393,152 @@ pub fn insert_traceability_into_source(
     insert_traceability_into_source_for_target(main_c_path, project_dir, &target)
 }
 
-/// Parse an incoming serial line for a registered target build banner prefix.
-/// Returns Some((hash, is_dirty)) if matched.
-pub fn parse_build_banner_line(line: &str) -> Option<(String, bool)> {
+/// Structured boot banner metadata parsed from `STAKHAL_BUILD:` / `AA_BUILD:` lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedBuildBanner {
+    pub hash_token: String,
+    pub clean_hash: String,
+    pub is_dirty: bool,
+    pub branch: Option<String>,
+}
+
+/// Comparison result between a received serial boot banner and the project's Git context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SerialGitMatchStatus {
+    NoBannerYet,
+    UnknownBuild,
+    MatchesBuild { summary: String, is_dirty: bool },
+    Mismatch { running: String, expected: String },
+}
+
+/// Parse an incoming serial line for a registered target build banner prefix, including
+/// optional trailing `branch=<name>` / `(branch)` / `[branch]` metadata while remaining
+/// compatible with bare-hash firmware banners.
+pub fn parse_extended_build_banner(line: &str) -> Option<ParsedBuildBanner> {
     for target in stakhal_core::target::TargetDefinition::all() {
         let tag = target.serial_prefix.as_str();
         if let Some(idx) = line.find(tag) {
-            let after = &line[idx + tag.len()..];
-            let hash = after
-                .trim()
+            let after = line[idx + tag.len()..]
                 .trim_matches(|c: char| c == '\r' || c == '\n')
-                .to_string();
-            if !hash.is_empty() {
-                let is_dirty = hash.ends_with("-dirty");
-                return Some((hash, is_dirty));
+                .trim();
+            let mut parts = after.split_whitespace();
+            let hash_token = parts.next()?.to_string();
+            if hash_token.is_empty() {
+                continue;
             }
+            let is_dirty = hash_token.ends_with("-dirty");
+            let clean_hash = hash_token
+                .strip_suffix("-dirty")
+                .unwrap_or(&hash_token)
+                .to_string();
+
+            let mut branch = None;
+            for tok in parts {
+                if let Some(val) = tok.strip_prefix("branch=") {
+                    let b = val.trim_matches('"').trim();
+                    if !b.is_empty() {
+                        branch = Some(b.to_string());
+                    }
+                } else if (tok.starts_with('[') && tok.ends_with(']'))
+                    || (tok.starts_with('(') && tok.ends_with(')'))
+                {
+                    let inner = tok[1..tok.len() - 1].trim();
+                    if !inner.is_empty() {
+                        branch = Some(inner.to_string());
+                    }
+                }
+            }
+
+            return Some(ParsedBuildBanner {
+                hash_token,
+                clean_hash,
+                is_dirty,
+                branch,
+            });
         }
     }
     None
+}
+
+/// Parse an incoming serial line for a registered target build banner prefix.
+/// Returns `Some((hash, is_dirty))` if matched.
+pub fn parse_build_banner_line(line: &str) -> Option<(String, bool)> {
+    parse_extended_build_banner(line).map(|b| (b.hash_token, b.is_dirty))
+}
+
+fn hashes_match_prefix(banner_clean: &str, ctx: &stakhal_core::source::GitContext) -> bool {
+    if banner_clean.len() < 4 {
+        return false;
+    }
+    ctx.short_hash.eq_ignore_ascii_case(banner_clean)
+        || ctx
+            .full_hash
+            .to_ascii_lowercase()
+            .starts_with(&banner_clean.to_ascii_lowercase())
+        || banner_clean
+            .to_ascii_lowercase()
+            .starts_with(&ctx.short_hash.to_ascii_lowercase())
+}
+
+fn normalize_branch_cmp(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("DETACHED HEAD") || name.eq_ignore_ascii_case("DETACHED") {
+        "DETACHED"
+    } else {
+        name.trim()
+    }
+}
+
+/// Compare a received serial boot banner against `last_build_git` and `loaded_git`.
+pub fn compare_serial_banner_to_git(
+    banner: Option<&ParsedBuildBanner>,
+    last_build_git: Option<&stakhal_core::source::GitContext>,
+    loaded_git: Option<&stakhal_core::source::GitContext>,
+) -> SerialGitMatchStatus {
+    let Some(banner) = banner else {
+        return SerialGitMatchStatus::NoBannerYet;
+    };
+    if banner.clean_hash.is_empty() || banner.clean_hash == "unknown" {
+        return SerialGitMatchStatus::UnknownBuild;
+    }
+
+    let expected_opt = loaded_git.or(last_build_git);
+    let Some(expected) = expected_opt else {
+        return SerialGitMatchStatus::UnknownBuild;
+    };
+
+    let running_desc = if let Some(ref br) = banner.branch {
+        format!("{} @ {}", br, banner.hash_token)
+    } else {
+        banner.hash_token.clone()
+    };
+    let expected_desc = expected.format_summary();
+
+    if let Some(ref banner_branch) = banner.branch {
+        if normalize_branch_cmp(banner_branch)
+            != normalize_branch_cmp(expected.branch_or_detached_label())
+        {
+            return SerialGitMatchStatus::Mismatch {
+                running: running_desc,
+                expected: expected_desc,
+            };
+        }
+    }
+
+    let hash_matches_expected = hashes_match_prefix(&banner.clean_hash, expected);
+    let last_build_conflicts =
+        last_build_git.is_some_and(|lb| !hashes_match_prefix(&banner.clean_hash, lb));
+
+    if hash_matches_expected && !last_build_conflicts {
+        SerialGitMatchStatus::MatchesBuild {
+            summary: expected_desc,
+            is_dirty: banner.is_dirty,
+        }
+    } else {
+        SerialGitMatchStatus::Mismatch {
+            running: running_desc,
+            expected: expected_desc,
+        }
+    }
 }
 
 /// Parse an incoming serial stream line for exact state-name transitions.
@@ -763,6 +891,63 @@ printf("BOOT\r\n");
         assert_eq!(parse_build_banner_line("READY\r\nCAL REQUIRED\r\n"), None);
         assert_eq!(parse_build_banner_line("STAKHAL_BUILD: \r\n"), None);
         assert_eq!(parse_build_banner_line(""), None);
+
+        let ext = parse_extended_build_banner("AA_BUILD: a41f5f7 branch=feat/uart5-pi-comm\r\n")
+            .expect("extended banner parses");
+        assert_eq!(ext.hash_token, "a41f5f7");
+        assert_eq!(ext.clean_hash, "a41f5f7");
+        assert!(!ext.is_dirty);
+        assert_eq!(ext.branch.as_deref(), Some("feat/uart5-pi-comm"));
+    }
+
+    #[test]
+    fn test_compare_serial_banner_to_git() {
+        let ctx_main = stakhal_core::source::GitContext {
+            repo_root: PathBuf::from("/tmp/repo"),
+            branch: Some("main".to_string()),
+            detached: false,
+            short_hash: "a41f5f7".to_string(),
+            full_hash: "a41f5f7011223344".to_string(),
+            dirty: false,
+            ahead: None,
+            behind: None,
+        };
+
+        assert_eq!(
+            compare_serial_banner_to_git(None, Some(&ctx_main), Some(&ctx_main)),
+            SerialGitMatchStatus::NoBannerYet
+        );
+
+        let bare_banner = parse_extended_build_banner("AA_BUILD: a41f5f7\r\n").unwrap();
+        assert_eq!(
+            compare_serial_banner_to_git(Some(&bare_banner), Some(&ctx_main), Some(&ctx_main)),
+            SerialGitMatchStatus::MatchesBuild {
+                summary: "main @ a41f5f7".to_string(),
+                is_dirty: false,
+            }
+        );
+
+        let dirty_banner = parse_extended_build_banner("AA_BUILD: a41f5f7-dirty\r\n").unwrap();
+        assert_eq!(
+            compare_serial_banner_to_git(Some(&dirty_banner), Some(&ctx_main), Some(&ctx_main)),
+            SerialGitMatchStatus::MatchesBuild {
+                summary: "main @ a41f5f7".to_string(),
+                is_dirty: true,
+            }
+        );
+
+        let other_hash = parse_extended_build_banner("STAKHAL_BUILD: deadbee\r\n").unwrap();
+        assert!(matches!(
+            compare_serial_banner_to_git(Some(&other_hash), Some(&ctx_main), Some(&ctx_main)),
+            SerialGitMatchStatus::Mismatch { .. }
+        ));
+
+        let wrong_branch =
+            parse_extended_build_banner("AA_BUILD: a41f5f7 branch=feat/other\r\n").unwrap();
+        assert!(matches!(
+            compare_serial_banner_to_git(Some(&wrong_branch), Some(&ctx_main), Some(&ctx_main)),
+            SerialGitMatchStatus::Mismatch { .. }
+        ));
     }
 
     #[test]

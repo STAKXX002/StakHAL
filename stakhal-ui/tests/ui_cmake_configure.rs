@@ -96,6 +96,7 @@ message(FATAL_ERROR "DELIBERATE_BROKEN_CMAKE_TEST")
         combo_baud: gtk4::DropDown::builder().build(),
         btn_connect_serial: gtk4::Button::new(),
         lbl_serial_status: gtk4::Label::new(None),
+        lbl_serial_git_match: gtk4::Label::new(None),
         btn_clear_serial: gtk4::Button::new(),
         serial_log_view: gtk4::TextView::new(),
         serial_scrolled: gtk4::ScrolledWindow::new(),

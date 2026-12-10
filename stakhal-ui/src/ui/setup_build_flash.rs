@@ -973,8 +973,59 @@ fn apply_traceability_status_to_label(
     }
 }
 
+fn apply_serial_git_match_label(
+    label: &gtk4::Label,
+    status: &toolchain::traceability::SerialGitMatchStatus,
+) {
+    for cls in ["status-ready", "status-active", "status-error", "dim-label"] {
+        label.remove_css_class(cls);
+    }
+
+    match status {
+        toolchain::traceability::SerialGitMatchStatus::NoBannerYet => {
+            label.set_text("SERIAL BUILD: Waiting for boot banner (STAKHAL_BUILD: / AA_BUILD:)");
+            label.add_css_class("dim-label");
+        }
+        toolchain::traceability::SerialGitMatchStatus::UnknownBuild => {
+            label.set_text("SERIAL BUILD: Firmware hash received (no local Git context to verify)");
+            label.add_css_class("dim-label");
+        }
+        toolchain::traceability::SerialGitMatchStatus::MatchesBuild { summary, is_dirty } => {
+            if *is_dirty {
+                label.set_text(&format!(
+                    "SERIAL BUILD: Running firmware matches loaded branch ({}) [dirty build]",
+                    summary
+                ));
+                label.add_css_class("status-active");
+            } else {
+                label.set_text(&format!(
+                    "SERIAL BUILD: Running firmware matches loaded branch ({})",
+                    summary
+                ));
+                label.add_css_class("status-ready");
+            }
+        }
+        toolchain::traceability::SerialGitMatchStatus::Mismatch { running, expected } => {
+            label.set_text(&format!(
+                "SERIAL BUILD: Board is running a different build ({}) — expected {}",
+                running, expected
+            ));
+            label.add_css_class("status-error");
+        }
+    }
+}
+
 pub fn update_traceability_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
-    let (project_dir, main_c_path, target_override, build_in_progress, captured_hash) = {
+    let (
+        project_dir,
+        main_c_path,
+        target_override,
+        build_in_progress,
+        captured_hash,
+        captured_banner,
+        last_build_git,
+        loaded_git,
+    ) = {
         let st = state.borrow();
         let proj = st.project.borrow();
         let bt = st.build_trace.borrow();
@@ -984,8 +1035,20 @@ pub fn update_traceability_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWid
             proj.target_override.clone(),
             bt.build_in_progress,
             bt.captured_build_hash.clone(),
+            bt.captured_build_banner.clone(),
+            bt.last_build_git_context.clone(),
+            proj.loaded_git_context
+                .clone()
+                .or_else(|| proj.current_git_context.clone()),
         )
     };
+
+    let banner_match = toolchain::traceability::compare_serial_banner_to_git(
+        captured_banner.as_ref(),
+        last_build_git.as_ref(),
+        loaded_git.as_ref(),
+    );
+    apply_serial_git_match_label(&widgets.lbl_serial_git_match, &banner_match);
 
     let status = match (&project_dir, &captured_hash) {
         (Some(dir), Some(hash)) => toolchain::traceability::compare_build_hash_to_head(dir, hash),

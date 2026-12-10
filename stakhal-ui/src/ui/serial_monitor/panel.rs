@@ -11,6 +11,7 @@ pub struct SerialMonitorWidgets {
     pub combo_baud: gtk4::DropDown,
     pub btn_connect: gtk4::Button,
     pub lbl_serial_status: gtk4::Label,
+    pub lbl_serial_git_match: gtk4::Label,
     pub btn_clear_log: gtk4::Button,
     pub serial_log_view: gtk4::TextView,
     pub serial_scrolled: gtk4::ScrolledWindow,
@@ -206,10 +207,26 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
     serial_main_row.append(&console_col);
     serial_main_row.append(&hil.revealer);
 
+    let lbl_serial_git_match = gtk4::Label::builder()
+        .label("SERIAL BUILD: Waiting for boot banner (STAKHAL_BUILD: / AA_BUILD:)")
+        .halign(gtk4::Align::Start)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_bottom(6)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .css_classes(vec![
+            "caption".to_string(),
+            "data-mono".to_string(),
+            "dim-label".to_string(),
+        ])
+        .tooltip_text("Compares received firmware boot banner with loaded / last-built Git context")
+        .build();
+
     let serial_panel_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .build();
     serial_panel_box.append(&serial_header_bar);
+    serial_panel_box.append(&lbl_serial_git_match);
     serial_panel_box.append(&serial_main_row);
 
     SerialMonitorWidgets {
@@ -220,6 +237,7 @@ pub fn build_serial_monitor_panel() -> SerialMonitorWidgets {
         combo_baud,
         btn_connect,
         lbl_serial_status,
+        lbl_serial_git_match,
         btn_clear_log,
         serial_log_view,
         serial_scrolled,
