@@ -78,15 +78,16 @@ pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &
     }
 
     update_traceability_ui(state, widgets);
-    refresh_git_context_async(dir, false, state);
+    refresh_git_context_ui(dir, false, state, widgets);
 }
 
-/// Asynchronously read `GitContext` and branch list on a worker thread and store it in
-/// `ProjectState`, discarding stale results if `project_dir` changed while running.
-pub fn refresh_git_context_async(
+/// Asynchronously read `GitContext` and branch list on a worker thread, store in
+/// `ProjectState`, and update the header badge UI, discarding stale results if `project_dir` changed.
+pub fn refresh_git_context_ui(
     dir: &Path,
     update_loaded_baseline: bool,
     state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
 ) {
     let dir_buf = dir.to_path_buf();
     let expected_gen = {
@@ -97,24 +98,43 @@ pub fn refresh_git_context_async(
     };
 
     let state_cb = Rc::clone(state);
+    let widgets_cb = Rc::clone(widgets);
     let expected_dir = dir_buf.clone();
     toolchain::git::spawn_git_task(
         move || toolchain::git::read_project_git_snapshot(&dir_buf),
         move |snapshot| {
-            let st = state_cb.borrow();
-            let mut proj = st.project.borrow_mut();
-            if proj.git_refresh_gen != expected_gen
-                || proj.project_dir.as_deref() != Some(expected_dir.as_path())
-            {
-                return;
-            }
-            proj.current_git_context = snapshot.context.clone();
-            if update_loaded_baseline {
-                proj.loaded_git_context = snapshot.context;
-            }
-            proj.local_branches = snapshot.branches;
+            let ctx_opt = {
+                let st = state_cb.borrow();
+                let mut proj = st.project.borrow_mut();
+                if proj.git_refresh_gen != expected_gen
+                    || proj.project_dir.as_deref() != Some(expected_dir.as_path())
+                {
+                    return;
+                }
+                proj.current_git_context = snapshot.context.clone();
+                if update_loaded_baseline {
+                    proj.loaded_git_context = snapshot.context.clone();
+                }
+                proj.local_branches = snapshot.branches;
+                snapshot.context
+            };
+            crate::ui::main_panel::apply_git_badge_to_label(
+                &widgets_cb.git_widgets.lbl_git_badge,
+                ctx_opt.as_ref(),
+            );
         },
     );
+}
+
+/// Synchronous badge update from currently stored `ProjectState` git context.
+pub fn update_git_header_from_state(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let st = state.borrow();
+    let proj = st.project.borrow();
+    let ctx = proj
+        .current_git_context
+        .as_ref()
+        .or(proj.loaded_git_context.as_ref());
+    crate::ui::main_panel::apply_git_badge_to_label(&widgets.git_widgets.lbl_git_badge, ctx);
 }
 
 pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
@@ -156,7 +176,7 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
     match load_project(&ioc_path, &main_c_path) {
         Ok(project) => {
             apply_loaded_project(project, &main_c_path, state, widgets);
-            refresh_git_context_async(&dir_path, true, state);
+            refresh_git_context_ui(&dir_path, true, state, widgets);
         }
 
         Err(err) => {

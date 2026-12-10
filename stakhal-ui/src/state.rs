@@ -514,6 +514,7 @@ pub struct AppWidgets {
     pub lbl_mcu_name: gtk4::Label,
     pub lbl_build_traceability: gtk4::Label,
     pub area_traceability_verify: gtk4::DrawingArea,
+    pub git_widgets: crate::ui::main_panel::GitHeaderWidgets,
     pub lbl_periph_header: gtk4::Label,
     pub lbl_region_header: gtk4::Label,
     pub list_peripherals: gtk4::ListBox,

@@ -59,6 +59,7 @@ printf("BOOT\r\n");
         lbl_mcu_name: gtk4::Label::new(None),
         lbl_build_traceability: gtk4::Label::new(None),
         area_traceability_verify: gtk4::DrawingArea::new(),
+        git_widgets: Default::default(),
         lbl_periph_header: gtk4::Label::new(None),
         lbl_region_header: gtk4::Label::new(None),
         list_peripherals: gtk4::ListBox::new(),

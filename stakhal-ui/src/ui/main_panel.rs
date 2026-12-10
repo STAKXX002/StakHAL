@@ -5,6 +5,94 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+/// Header and status widgets for displaying Git branch/commit state and branch controls.
+#[derive(Clone)]
+pub struct GitHeaderWidgets {
+    pub lbl_git_badge: gtk4::Label,
+}
+
+impl Default for GitHeaderWidgets {
+    fn default() -> Self {
+        Self {
+            lbl_git_badge: gtk4::Label::new(Some("GIT: N/A")),
+        }
+    }
+}
+
+/// Format display label text, semantic CSS status class, and tooltip for `GitContext`.
+pub fn format_git_badge(
+    ctx: Option<&stakhal_core::source::GitContext>,
+) -> (String, &'static str, String) {
+    let Some(ctx) = ctx else {
+        return (
+            "GIT: N/A".to_string(),
+            "dim-label",
+            "Directory is not inside a Git repository".to_string(),
+        );
+    };
+
+    let ahead_behind = match (ctx.ahead, ctx.behind) {
+        (Some(a), Some(b)) if a > 0 || b > 0 => format!(" (↑{a} ↓{b})"),
+        _ => String::new(),
+    };
+    let dirty_tag = if ctx.dirty { " [dirty]" } else { "" };
+
+    if ctx.detached {
+        let text = format!(
+            "GIT: DETACHED @ {}{}{}",
+            ctx.short_hash, ahead_behind, dirty_tag
+        );
+        let tip = format!(
+            "HEAD is detached at commit {}{}\nRepo root: {}",
+            ctx.full_hash,
+            if ctx.dirty {
+                " (uncommitted changes present)"
+            } else {
+                ""
+            },
+            ctx.repo_root.display()
+        );
+        return (text, "status-error", tip);
+    }
+
+    let branch = ctx.branch.as_deref().unwrap_or("unknown");
+    let text = format!(
+        "GIT: {} @ {}{}{}",
+        branch, ctx.short_hash, ahead_behind, dirty_tag
+    );
+    let css = if ctx.dirty {
+        "status-active"
+    } else {
+        "status-ready"
+    };
+    let tip = format!(
+        "Branch: {}\nCommit: {}{}\nRepo root: {}",
+        branch,
+        ctx.full_hash,
+        if ctx.dirty {
+            " (uncommitted changes present)"
+        } else {
+            " (clean working tree)"
+        },
+        ctx.repo_root.display()
+    );
+    (text, css, tip)
+}
+
+/// Apply a `GitContext` snapshot to the header badge label.
+pub fn apply_git_badge_to_label(
+    label: &gtk4::Label,
+    ctx: Option<&stakhal_core::source::GitContext>,
+) {
+    for cls in ["status-ready", "status-active", "status-error", "dim-label"] {
+        label.remove_css_class(cls);
+    }
+    let (text, status_cls, tip) = format_git_badge(ctx);
+    label.set_text(&text);
+    label.add_css_class(status_cls);
+    label.set_tooltip_text(Some(&tip));
+}
+
 pub struct MainPanelWidgets {
     pub overview_box: gtk4::Box,
     pub btn_browse: gtk4::Button,
@@ -31,6 +119,7 @@ pub struct MainPanelWidgets {
     pub area_flash_verify: gtk4::DrawingArea,
     pub btn_clear_log: gtk4::Button,
     pub btn_serial_monitor: gtk4::Button,
+    pub git_widgets: GitHeaderWidgets,
 }
 
 pub fn build_main_panel() -> MainPanelWidgets {
@@ -194,6 +283,19 @@ pub fn build_main_panel() -> MainPanelWidgets {
     box_trace_row.append(&lbl_build_traceability);
     box_trace_row.append(&area_traceability_verify);
 
+    let lbl_git_badge = gtk4::Label::builder()
+        .label("GIT: N/A")
+        .halign(gtk4::Align::Start)
+        .css_classes(vec![
+            "caption".to_string(),
+            "data-mono".to_string(),
+            "status-chip".to_string(),
+            "implicit-badge".to_string(),
+            "dim-label".to_string(),
+        ])
+        .tooltip_text("Git branch and commit status")
+        .build();
+
     let status_bar_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(24)
@@ -207,6 +309,7 @@ pub fn build_main_panel() -> MainPanelWidgets {
     status_bar_box.append(&lbl_mcu_family);
     status_bar_box.append(&lbl_mcu_name);
     status_bar_box.append(&box_trace_row);
+    status_bar_box.append(&lbl_git_badge);
 
     let lbl_periph_header = gtk4::Label::builder()
         .label("[ PERIPHERALS ]")
@@ -319,6 +422,8 @@ pub fn build_main_panel() -> MainPanelWidgets {
     overview_box.append(&columns_box);
     overview_box.append(&console_panel_box);
 
+    let git_widgets = GitHeaderWidgets { lbl_git_badge };
+
     MainPanelWidgets {
         overview_box,
         btn_browse,
@@ -345,6 +450,7 @@ pub fn build_main_panel() -> MainPanelWidgets {
         area_flash_verify,
         btn_clear_log,
         btn_serial_monitor,
+        git_widgets,
     }
 }
 
@@ -525,5 +631,48 @@ mod tests {
         for i in 0..100 {
             assert!(calculate_stagger_delay_ms(i, 100) <= 300);
         }
+    }
+
+    #[test]
+    fn test_format_git_badge_variants() {
+        let (none_txt, none_cls, _) = format_git_badge(None);
+        assert_eq!(none_txt, "GIT: N/A");
+        assert_eq!(none_cls, "dim-label");
+
+        let clean = stakhal_core::source::GitContext {
+            repo_root: std::path::PathBuf::from("/tmp/repo"),
+            branch: Some("feat/uart5-pi-comm".to_string()),
+            detached: false,
+            short_hash: "a1b2c3d".to_string(),
+            full_hash: "a1b2c3d4e5f6".to_string(),
+            dirty: false,
+            ahead: Some(2),
+            behind: Some(1),
+        };
+        let (clean_txt, clean_cls, _) = format_git_badge(Some(&clean));
+        assert_eq!(clean_txt, "GIT: feat/uart5-pi-comm @ a1b2c3d (↑2 ↓1)");
+        assert_eq!(clean_cls, "status-ready");
+
+        let mut dirty = clean.clone();
+        dirty.dirty = true;
+        dirty.ahead = None;
+        dirty.behind = None;
+        let (dirty_txt, dirty_cls, _) = format_git_badge(Some(&dirty));
+        assert_eq!(dirty_txt, "GIT: feat/uart5-pi-comm @ a1b2c3d [dirty]");
+        assert_eq!(dirty_cls, "status-active");
+
+        let detached = stakhal_core::source::GitContext {
+            repo_root: std::path::PathBuf::from("/tmp/repo"),
+            branch: None,
+            detached: true,
+            short_hash: "deadbee".to_string(),
+            full_hash: "deadbeef1234".to_string(),
+            dirty: true,
+            ahead: None,
+            behind: None,
+        };
+        let (det_txt, det_cls, _) = format_git_badge(Some(&detached));
+        assert_eq!(det_txt, "GIT: DETACHED @ deadbee [dirty]");
+        assert_eq!(det_cls, "status-error");
     }
 }

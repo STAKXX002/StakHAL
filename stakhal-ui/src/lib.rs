@@ -1139,6 +1139,7 @@ pub fn build_ui_with_target(app: &adw::Application, target_override: Option<Stri
         area_flash_verify,
         btn_clear_log,
         btn_serial_monitor,
+        git_widgets,
     } = build_main_panel();
 
     let StateDiagramPanelWidgets {
@@ -1238,6 +1239,7 @@ pub fn build_ui_with_target(app: &adw::Application, target_override: Option<Stri
         lbl_mcu_name,
         lbl_build_traceability,
         area_traceability_verify: area_traceability_verify.clone(),
+        git_widgets,
         lbl_periph_header,
         lbl_region_header,
         list_peripherals,
