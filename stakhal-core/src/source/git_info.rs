@@ -147,7 +147,7 @@ pub fn read_git_context_excluding(
     let abbrev_raw = run_git_stdout(project_dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let (branch, detached) = parse_branch_name(&abbrev_raw);
 
-    let status_raw = run_git_stdout(project_dir, &["status", "--porcelain"])?;
+    let status_raw = run_git_stdout(project_dir, &["status", "--porcelain", "-uall"])?;
     let dirty = parse_porcelain_dirty_excluding(&status_raw, ignored_untracked);
 
     let (ahead, behind) = run_git_stdout(
