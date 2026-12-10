@@ -216,6 +216,103 @@ impl TargetDefinition {
             ),
         }
     }
+
+    /// Escape a string so it can be placed inside a C string literal `"..."`.
+    pub fn escape_c_string_literal(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        for ch in raw.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if c.is_control() => {}
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// Render `stakhal_build_info.h` including Git branch, short commit hash, dirty, and detached
+    /// macros while preserving all backward-compatible hash/target macros.
+    pub fn render_header_with_git(
+        &self,
+        hash: &str,
+        git_ctx: Option<&crate::source::GitContext>,
+    ) -> String {
+        let (branch_val, commit_val, dirty_flag, detached_flag) = match git_ctx {
+            Some(ctx) => {
+                let branch = if ctx.detached {
+                    "DETACHED"
+                } else {
+                    ctx.branch.as_deref().unwrap_or("unknown")
+                };
+                let commit = if ctx.short_hash.is_empty() {
+                    "unknown"
+                } else {
+                    ctx.short_hash.as_str()
+                };
+                (
+                    Self::escape_c_string_literal(branch),
+                    Self::escape_c_string_literal(commit),
+                    u8::from(ctx.dirty || hash.ends_with("-dirty")),
+                    u8::from(ctx.detached),
+                )
+            }
+            None => (
+                "unknown".to_string(),
+                Self::escape_c_string_literal(hash.strip_suffix("-dirty").unwrap_or(hash)),
+                u8::from(hash.ends_with("-dirty")),
+                0,
+            ),
+        };
+
+        let safe_hash = Self::escape_c_string_literal(hash);
+        match self.id {
+            TargetId::AaNsStm => format!(
+                "/* Generated automatically by StakHAL. Do not edit or commit. */\n\
+                 #ifndef STAKHAL_BUILD_INFO_H\n\
+                 #define STAKHAL_BUILD_INFO_H\n\n\
+                 #define {} \"{}\"\n\
+                 #define STAKHAL_BUILD_BRANCH \"{}\"\n\
+                 #define STAKHAL_BUILD_COMMIT \"{}\"\n\
+                 #define STAKHAL_BUILD_DIRTY {}\n\
+                 #define STAKHAL_BUILD_DETACHED {}\n\n\
+                 #endif /* STAKHAL_BUILD_INFO_H */\n",
+                self.hash_macro, safe_hash, branch_val, commit_val, dirty_flag, detached_flag,
+            ),
+            TargetId::AaNsStm32 => format!(
+                "/* Generated automatically by StakHAL. Do not edit or commit. */\n\
+                 #ifndef STAKHAL_BUILD_INFO_H\n\
+                 #define STAKHAL_BUILD_INFO_H\n\n\
+                 #define STAKHAL_TARGET_NAME \"{}\"\n\
+                 #define {} \"{}\"\n\
+                 #define AA_BUILD_HASH \"{}\"\n\
+                 #define STAKHAL_BUILD_BRANCH \"{}\"\n\
+                 #define STAKHAL_BUILD_COMMIT \"{}\"\n\
+                 #define STAKHAL_BUILD_DIRTY {}\n\
+                 #define STAKHAL_BUILD_DETACHED {}\n\
+                 #define STAKHAL_MCU_FAMILY \"{}\"\n\
+                 #define STAKHAL_MCU_PART \"{}\"\n\
+                 #define STAKHAL_SYSCLK_FREQ_HZ {}UL\n\
+                 #define STAKHAL_NUM_AXES {}\n\n\
+                 #endif /* STAKHAL_BUILD_INFO_H */\n",
+                self.name,
+                self.hash_macro,
+                safe_hash,
+                safe_hash,
+                branch_val,
+                commit_val,
+                dirty_flag,
+                detached_flag,
+                self.mcu_family,
+                self.mcu_part,
+                self.sysclk_freq_hz,
+                self.num_axes,
+            ),
+        }
+    }
 }
 
 /// Detect target platform from project directory files and layout.
@@ -322,6 +419,18 @@ mod tests {
         std::fs::write(path.join("AA_STM.ioc"), "Mcu.Family=STM32F4\n").unwrap();
         let detected = detect_target_from_project_dir(path);
         assert_eq!(detected.map(|t| t.id), Some(TargetId::AaNsStm32));
+    }
+
+    #[test]
+    fn test_escape_c_string_literal() {
+        assert_eq!(
+            TargetDefinition::escape_c_string_literal("feat/uart5-pi-comm"),
+            "feat/uart5-pi-comm"
+        );
+        assert_eq!(
+            TargetDefinition::escape_c_string_literal("a\"b\\c\n"),
+            "a\\\"b\\\\c\\n"
+        );
     }
 
     #[test]

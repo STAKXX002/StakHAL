@@ -169,19 +169,30 @@ fn resolve_target_for_source_file(main_c_path: &Path) -> stakhal_core::target::T
     stakhal_core::target::TargetDefinition::legacy()
 }
 
-/// Generate header file for a specific target definition.
+/// Generate header file for a specific target definition, embedding Git branch/commit macros.
 pub fn generate_build_info_header_for_target(
     project_dir: &Path,
     target: &stakhal_core::target::TargetDefinition,
 ) -> Result<String, std::io::Error> {
-    let hash =
-        get_git_build_hash_for_target(project_dir, target).unwrap_or_else(|| "unknown".to_string());
+    let git_ctx =
+        stakhal_core::source::read_git_context_excluding(project_dir, &[&target.header_filename]);
+    let hash = match git_ctx {
+        Some(ref ctx) => {
+            if ctx.dirty {
+                format!("{}-dirty", ctx.short_hash)
+            } else {
+                ctx.short_hash.clone()
+            }
+        }
+        None => get_git_build_hash_for_target(project_dir, target)
+            .unwrap_or_else(|| "unknown".to_string()),
+    };
 
     let inc_dir = resolve_include_directory(project_dir);
     fs::create_dir_all(&inc_dir)?;
 
     let header_path = inc_dir.join(&target.header_filename);
-    let content = target.render_header(&hash);
+    let content = target.render_header_with_git(&hash, git_ctx.as_ref());
 
     fs::write(&header_path, content)?;
 
