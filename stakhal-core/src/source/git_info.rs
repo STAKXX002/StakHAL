@@ -170,6 +170,33 @@ pub fn read_git_context_excluding(
     })
 }
 
+/// Parse sorted local branch names from `git for-each-ref --format=%(refname:short) refs/heads/`.
+pub fn parse_local_branches(for_each_ref_stdout: &str) -> Vec<String> {
+    for_each_ref_stdout
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// List local branches (`refs/heads/*`) for the repository containing `project_dir`.
+/// Returns an empty `Vec` if `project_dir` is not in a git repository or git fails.
+pub fn list_local_branches(project_dir: &Path) -> Vec<String> {
+    let Some(stdout) = run_git_stdout(
+        project_dir,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:short)",
+            "refs/heads/",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    parse_local_branches(&stdout)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,5 +285,20 @@ mod tests {
         };
         assert_eq!(detached.branch_or_detached_label(), "DETACHED HEAD");
         assert_eq!(detached.format_summary(), "DETACHED HEAD @ a1b2c3d");
+    }
+
+    #[test]
+    fn test_parse_local_branches() {
+        let out = "feat/serial-link\nfeat/uart5-pi-comm\n  main  \n\npcb-f446ret6\n";
+        assert_eq!(
+            parse_local_branches(out),
+            vec![
+                "feat/serial-link".to_string(),
+                "feat/uart5-pi-comm".to_string(),
+                "main".to_string(),
+                "pcb-f446ret6".to_string(),
+            ]
+        );
+        assert!(parse_local_branches("  \n\n").is_empty());
     }
 }

@@ -1,4 +1,4 @@
-use stakhal_core::source::{read_git_context, read_git_context_excluding};
+use stakhal_core::source::{list_local_branches, read_git_context, read_git_context_excluding};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -144,4 +144,11 @@ fn test_git_info_integration_branches_dirty_subdir_detached_worktree_and_nonrepo
         ctx_wt.repo_root.canonicalize().unwrap(),
         wt_dir.canonicalize().unwrap()
     );
+
+    // 9. Local branch enumeration handles multi-branch repos and non-repos
+    let branches = list_local_branches(&repo);
+    assert!(branches.contains(&"main".to_string()));
+    assert!(branches.contains(&"feat/uart5-pi-comm".to_string()));
+    assert!(branches.contains(&"feat/worktree-branch".to_string()));
+    assert!(list_local_branches(&non_git).is_empty());
 }
