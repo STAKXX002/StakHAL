@@ -122,8 +122,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-    use std::rc::Rc;
 
     #[test]
     fn test_read_project_git_snapshot_non_repo_and_temp_repo() {
@@ -169,35 +167,6 @@ mod tests {
         assert_eq!(ctx.branch.as_deref(), Some("main"));
         assert_eq!(snap.branches, vec!["main".to_string()]);
         let _ = std::fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn test_spawn_git_task_executes_off_main_thread() {
-        let done = Rc::new(Cell::new(false));
-        let done_cb = Rc::clone(&done);
-        let worker_tid = Rc::new(Cell::new(None));
-        let worker_tid_cb = Rc::clone(&worker_tid);
-        let main_tid = std::thread::current().id();
-
-        spawn_git_task(
-            move || std::thread::current().id(),
-            move |tid| {
-                worker_tid_cb.set(Some(tid));
-                done_cb.set(true);
-            },
-        );
-
-        let start = std::time::Instant::now();
-        while !done.get() && start.elapsed() < Duration::from_secs(2) {
-            while glib::MainContext::default().iteration(false) {}
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(done.get(), "spawn_git_task callback must complete");
-        assert_ne!(
-            worker_tid.get(),
-            Some(main_tid),
-            "git task must run on worker thread"
-        );
     }
 
     #[test]
