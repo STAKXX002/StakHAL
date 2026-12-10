@@ -114,6 +114,13 @@ pub fn refresh_git_context_ui(
                 proj.current_git_context = snapshot.context.clone();
                 if update_loaded_baseline {
                     proj.loaded_git_context = snapshot.context.clone();
+                    if let Some(branch) = snapshot.context.as_ref().and_then(|c| c.branch.as_ref())
+                    {
+                        crate::config::save_project_branch(
+                            &expected_dir.display().to_string(),
+                            branch,
+                        );
+                    }
                 }
                 proj.local_branches = snapshot.branches.clone();
                 let has_loaded_proj = proj.loaded_project.is_some();
@@ -711,9 +718,16 @@ pub fn check_last_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets
         widgets.toast_overlay.add_toast(adw::Toast::new(&msg));
     }
     if let Some(dir_str) = config.project_dir {
-        let path = PathBuf::from(dir_str);
+        let saved_branch = config.project_branches.get(&dir_str).cloned();
+        let path = PathBuf::from(&dir_str);
         if path.exists() {
             try_discover_folder(&path, state, widgets);
+            if let Some(ref expected_branch) = saved_branch {
+                append_log_text(
+                    &widgets.build_log_view,
+                    &format!("[CONFIG] Last used branch for project: {}", expected_branch),
+                );
+            }
         }
     }
 }
