@@ -9,6 +9,8 @@ use libadwaita::prelude::*;
 #[derive(Clone)]
 pub struct GitHeaderWidgets {
     pub lbl_git_badge: gtk4::Label,
+    pub combo_git_branches: gtk4::DropDown,
+    pub updating_git_branches: std::rc::Rc<std::cell::Cell<bool>>,
     pub box_stale_banner: gtk4::Box,
     pub lbl_stale_banner: gtk4::Label,
     pub btn_stale_reload: gtk4::Button,
@@ -18,11 +20,50 @@ impl Default for GitHeaderWidgets {
     fn default() -> Self {
         Self {
             lbl_git_badge: gtk4::Label::new(Some("GIT: N/A")),
+            combo_git_branches: gtk4::DropDown::builder().build(),
+            updating_git_branches: std::rc::Rc::new(std::cell::Cell::new(false)),
             box_stale_banner: gtk4::Box::new(gtk4::Orientation::Horizontal, 8),
             lbl_stale_banner: gtk4::Label::new(None),
             btn_stale_reload: gtk4::Button::new(),
         }
     }
+}
+
+/// Populate the branch switcher dropdown without triggering user checkout notifications.
+pub fn populate_branch_dropdown(
+    git_widgets: &GitHeaderWidgets,
+    branches: &[String],
+    current_ctx: Option<&stakhal_core::source::GitContext>,
+) {
+    git_widgets.updating_git_branches.set(true);
+    if branches.is_empty() {
+        let model = gtk4::StringList::new(&["No Branches"]);
+        git_widgets.combo_git_branches.set_model(Some(&model));
+        git_widgets.combo_git_branches.set_selected(0);
+        git_widgets.combo_git_branches.set_sensitive(false);
+    } else {
+        let mut items: Vec<String> = branches.to_vec();
+        let active_idx = if let Some(ctx) = current_ctx {
+            if ctx.detached {
+                items.insert(0, format!("(detached @ {})", ctx.short_hash));
+                0
+            } else if let Some(ref br) = ctx.branch {
+                branches.iter().position(|b| b == br).unwrap_or(0)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
+        let model = gtk4::StringList::new(&refs);
+        git_widgets.combo_git_branches.set_model(Some(&model));
+        git_widgets
+            .combo_git_branches
+            .set_selected(active_idx as u32);
+        git_widgets.combo_git_branches.set_sensitive(true);
+    }
+    git_widgets.updating_git_branches.set(false);
 }
 
 /// Detect whether the on-disk git branch/commit changed since the project was loaded.
@@ -346,9 +387,14 @@ pub fn build_main_panel() -> MainPanelWidgets {
         .tooltip_text("Git branch and commit status")
         .build();
 
+    let combo_git_branches = gtk4::DropDown::from_strings(&["No Branches"]);
+    combo_git_branches.set_sensitive(false);
+    combo_git_branches.set_cursor_from_name(Some("pointer"));
+    combo_git_branches.set_tooltip_text(Some("Switch local Git branch (requires clean tree)"));
+
     let status_bar_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(24)
+        .spacing(20)
         .margin_top(4)
         .margin_bottom(8)
         .margin_start(16)
@@ -360,6 +406,7 @@ pub fn build_main_panel() -> MainPanelWidgets {
     status_bar_box.append(&lbl_mcu_name);
     status_bar_box.append(&box_trace_row);
     status_bar_box.append(&lbl_git_badge);
+    status_bar_box.append(&combo_git_branches);
 
     let lbl_stale_banner = gtk4::Label::builder()
         .label("Project view is stale.")
@@ -503,6 +550,8 @@ pub fn build_main_panel() -> MainPanelWidgets {
 
     let git_widgets = GitHeaderWidgets {
         lbl_git_badge,
+        combo_git_branches,
+        updating_git_branches: std::rc::Rc::new(std::cell::Cell::new(false)),
         box_stale_banner,
         lbl_stale_banner,
         btn_stale_reload,

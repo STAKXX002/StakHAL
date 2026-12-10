@@ -1,6 +1,7 @@
 use gtk4::glib;
 use stakhal_core::source::{list_local_branches, read_git_context_excluding, GitContext};
 use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -9,6 +10,74 @@ use std::time::Duration;
 pub struct ProjectGitSnapshot {
     pub context: Option<GitContext>,
     pub branches: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchCheckoutOutcome {
+    Switched(GitContext),
+    RefusedDirtyTree(String),
+    Failed(String),
+}
+
+/// Safely switch to `target_branch` without `-f`/`--force` or automatic stashing.
+/// Refuses when the working tree has uncommitted changes (ignoring untracked generated
+/// `stakhal_build_info.h`). Intended to run off the GTK main thread.
+pub fn checkout_branch_safe(project_dir: &Path, target_branch: &str) -> BranchCheckoutOutcome {
+    let branch = target_branch.trim();
+    if branch.is_empty() {
+        return BranchCheckoutOutcome::Failed("No target branch specified.".to_string());
+    }
+
+    let Some(ctx) = read_git_context_excluding(project_dir, &["stakhal_build_info.h"]) else {
+        return BranchCheckoutOutcome::Failed(
+            "Project directory is not inside a valid Git repository.".to_string(),
+        );
+    };
+
+    if ctx.dirty {
+        return BranchCheckoutOutcome::RefusedDirtyTree(format!(
+            "Cannot switch to branch '{}': working tree on `{}` has uncommitted changes. Commit or discard changes manually before switching branches.",
+            branch,
+            ctx.format_summary()
+        ));
+    }
+
+    let output = match Command::new("git")
+        .arg("-C")
+        .arg(project_dir)
+        .arg("checkout")
+        .arg(branch)
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) => {
+            return BranchCheckoutOutcome::Failed(format!(
+                "Failed to execute git checkout '{}': {}",
+                branch, err
+            ));
+        }
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let detail = if stderr.is_empty() {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        } else {
+            stderr
+        };
+        return BranchCheckoutOutcome::Failed(format!(
+            "git checkout '{}' failed: {}",
+            branch, detail
+        ));
+    }
+
+    match read_git_context_excluding(project_dir, &["stakhal_build_info.h"]) {
+        Some(new_ctx) => BranchCheckoutOutcome::Switched(new_ctx),
+        None => BranchCheckoutOutcome::Failed(format!(
+            "Switched to '{}', but failed to re-read Git context.",
+            branch
+        )),
+    }
 }
 
 /// Read the git context (excluding untracked generated `stakhal_build_info.h`) and local
@@ -129,5 +198,57 @@ mod tests {
             Some(main_tid),
             "git task must run on worker thread"
         );
+    }
+
+    #[test]
+    fn test_checkout_branch_safe_refuses_dirty_and_switches_clean() {
+        let base = std::env::temp_dir().join(format!("stakhal_git_chk_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&base)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-b", "main"]).status.success());
+        assert!(git(&["config", "user.name", "Test"]).status.success());
+        assert!(git(&["config", "user.email", "t@example.com"])
+            .status
+            .success());
+        std::fs::write(base.join("main.c"), "int v = 1;\n").unwrap();
+        assert!(git(&["add", "."]).status.success());
+        assert!(git(&["commit", "-m", "main"]).status.success());
+        assert!(git(&["branch", "feat/serial-link"]).status.success());
+
+        // Dirty tree -> RefusedDirtyTree without switching
+        std::fs::write(base.join("main.c"), "int v = 2;\n").unwrap();
+        let refused = checkout_branch_safe(&base, "feat/serial-link");
+        assert!(matches!(
+            refused,
+            BranchCheckoutOutcome::RefusedDirtyTree(_)
+        ));
+        assert_eq!(
+            read_git_context_excluding(&base, &[])
+                .unwrap()
+                .branch
+                .as_deref(),
+            Some("main")
+        );
+
+        // Clean tree -> Switches cleanly
+        assert!(git(&["checkout", "--", "main.c"]).status.success());
+        let switched = checkout_branch_safe(&base, "feat/serial-link");
+        match switched {
+            BranchCheckoutOutcome::Switched(ctx) => {
+                assert_eq!(ctx.branch.as_deref(), Some("feat/serial-link"));
+            }
+            other => panic!("Expected Switched, got {:?}", other),
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
