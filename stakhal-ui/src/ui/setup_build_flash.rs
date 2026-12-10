@@ -251,10 +251,126 @@ pub fn execute_build_pipeline(
         }
     };
 
+    let cfg_cmd_opt = toolchain::builder::get_cmake_configure_command(&build_sys, &dir);
+    if cfg_cmd_opt.is_some() {
+        update_build_status(
+            &widgets.lbl_build_status,
+            "CONFIGURING...",
+            StatusKind::Active,
+        );
+    }
+
+    // Re-read git context asynchronously off the GTK main thread right before build/flash
+    // so we never silently compile or flash against a stale branch/HEAD snapshot.
+    let dir_git = dir.clone();
+    let state_git = Rc::clone(state);
+    let widgets_git = Rc::clone(widgets);
+    toolchain::git::spawn_git_task(
+        move || toolchain::git::read_project_git_snapshot(&dir_git),
+        move |snapshot| {
+            let (loaded_baseline, has_loaded_proj) = {
+                let st = state_git.borrow();
+                let mut proj = st.project.borrow_mut();
+                if proj.project_dir.as_deref() == Some(dir.as_path()) {
+                    proj.current_git_context = snapshot.context.clone();
+                    proj.local_branches = snapshot.branches;
+                }
+                (
+                    proj.loaded_git_context.clone(),
+                    proj.loaded_project.is_some(),
+                )
+            };
+
+            crate::ui::main_panel::apply_git_badge_to_label(
+                &widgets_git.git_widgets.lbl_git_badge,
+                snapshot.context.as_ref(),
+            );
+
+            let diverged = if has_loaded_proj {
+                crate::ui::main_panel::has_git_context_diverged(
+                    loaded_baseline.as_ref(),
+                    snapshot.context.as_ref(),
+                )
+            } else {
+                None
+            };
+            crate::ui::main_panel::apply_stale_banner_ui(
+                &widgets_git.git_widgets,
+                diverged.as_deref(),
+            );
+
+            if let Some(reason) = diverged {
+                append_log_text(
+                    &widgets_git.build_log_view,
+                    &format!(
+                        "[GIT STALE] {} Halting {} to prevent acting on stale project state. Please reload project.",
+                        reason,
+                        if flash_after_build { "Build & Flash" } else { "Build" }
+                    ),
+                );
+                update_build_status(
+                    &widgets_git.lbl_build_status,
+                    "STALE RELOAD",
+                    StatusKind::Error,
+                );
+                widgets_git.toast_overlay.add_toast(adw::Toast::new(
+                    "Branch/HEAD changed since load — reload project before building",
+                ));
+                finish_build_pipeline_idle(&state_git, &widgets_git);
+
+                let state_dlg = Rc::clone(&state_git);
+                let widgets_dlg = Rc::clone(&widgets_git);
+                present_message_dialog(
+                    &widgets_git.window,
+                    "Project View Is Stale",
+                    &format!(
+                        "{}\n\nReload the project so state machines, pinout, and command buttons match disk before building.",
+                        reason
+                    ),
+                    None,
+                    &[
+                        ("Cancel", gtk4::ResponseType::Cancel),
+                        ("Reload Project", gtk4::ResponseType::Accept),
+                    ],
+                    Some(gtk4::ResponseType::Accept),
+                    move |resp| {
+                        if resp == gtk4::ResponseType::Accept {
+                            crate::ui::setup_project::do_load_project(&state_dlg, &widgets_dlg);
+                        }
+                    },
+                );
+                return;
+            }
+
+            proceed_configure_and_build(
+                cmd,
+                args,
+                exec_dir,
+                dir,
+                build_sys,
+                cfg_cmd_opt,
+                flash_after_build,
+                &state_git,
+                &widgets_git,
+            );
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn proceed_configure_and_build(
+    cmd: String,
+    args: Vec<String>,
+    exec_dir: PathBuf,
+    dir: PathBuf,
+    build_sys: toolchain::builder::BuildSystem,
+    cfg_cmd_opt: Option<(String, Vec<String>, PathBuf)>,
+    flash_after_build: bool,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
     // Run unconfigured CMake projects off the GTK main thread before invoking build.
-    if let Some((cfg_cmd, cfg_args, cfg_dir)) =
-        toolchain::builder::get_cmake_configure_command(&build_sys, &dir)
-    {
+    if let Some((cfg_cmd, cfg_args, cfg_dir)) = cfg_cmd_opt {
         update_build_status(
             &widgets.lbl_build_status,
             "CONFIGURING...",

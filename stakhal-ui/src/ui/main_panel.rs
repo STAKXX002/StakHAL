@@ -9,12 +9,62 @@ use libadwaita::prelude::*;
 #[derive(Clone)]
 pub struct GitHeaderWidgets {
     pub lbl_git_badge: gtk4::Label,
+    pub box_stale_banner: gtk4::Box,
+    pub lbl_stale_banner: gtk4::Label,
+    pub btn_stale_reload: gtk4::Button,
 }
 
 impl Default for GitHeaderWidgets {
     fn default() -> Self {
         Self {
             lbl_git_badge: gtk4::Label::new(Some("GIT: N/A")),
+            box_stale_banner: gtk4::Box::new(gtk4::Orientation::Horizontal, 8),
+            lbl_stale_banner: gtk4::Label::new(None),
+            btn_stale_reload: gtk4::Button::new(),
+        }
+    }
+}
+
+/// Detect whether the on-disk git branch/commit changed since the project was loaded.
+/// Ignores dirty-only working-tree edits on the same branch & commit.
+pub fn has_git_context_diverged(
+    loaded: Option<&stakhal_core::source::GitContext>,
+    current: Option<&stakhal_core::source::GitContext>,
+) -> Option<String> {
+    match (loaded, current) {
+        (Some(l), Some(c))
+            if l.branch != c.branch || l.detached != c.detached || l.full_hash != c.full_hash =>
+        {
+            Some(format!(
+                "Loaded `{}` but disk is now `{}`.",
+                l.format_summary(),
+                c.format_summary()
+            ))
+        }
+        (Some(l), None) => Some(format!(
+            "Loaded `{}` but Git repository state is no longer readable on disk.",
+            l.format_summary()
+        )),
+        (None, Some(c)) => Some(format!(
+            "Project now sits inside Git repository `{}` since load.",
+            c.format_summary()
+        )),
+        _ => None,
+    }
+}
+
+/// Update visibility and message of the inline stale-project reload banner.
+pub fn apply_stale_banner_ui(git_widgets: &GitHeaderWidgets, stale_reason: Option<&str>) {
+    match stale_reason {
+        Some(reason) => {
+            git_widgets.lbl_stale_banner.set_text(&format!(
+                "Project view may be stale: {} Diagrams and pinout reflect the prior branch/commit.",
+                reason
+            ));
+            git_widgets.box_stale_banner.set_visible(true);
+        }
+        None => {
+            git_widgets.box_stale_banner.set_visible(false);
         }
     }
 }
@@ -311,6 +361,34 @@ pub fn build_main_panel() -> MainPanelWidgets {
     status_bar_box.append(&box_trace_row);
     status_bar_box.append(&lbl_git_badge);
 
+    let lbl_stale_banner = gtk4::Label::builder()
+        .label("Project view is stale.")
+        .halign(gtk4::Align::Start)
+        .hexpand(true)
+        .wrap(true)
+        .css_classes(vec!["caption".to_string(), "status-active".to_string()])
+        .build();
+    let btn_stale_reload = gtk4::Button::builder()
+        .label("Reload Project")
+        .css_classes(vec![
+            "stakhal-btn".to_string(),
+            "suggested-action".to_string(),
+        ])
+        .tooltip_text("Re-parse .ioc pinout and state machines from the active branch")
+        .build();
+    btn_stale_reload.set_cursor_from_name(Some("pointer"));
+    let box_stale_banner = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_bottom(8)
+        .visible(false)
+        .css_classes(vec!["card".to_string()])
+        .build();
+    box_stale_banner.append(&lbl_stale_banner);
+    box_stale_banner.append(&btn_stale_reload);
+
     let lbl_periph_header = gtk4::Label::builder()
         .label("[ PERIPHERALS ]")
         .halign(gtk4::Align::Start)
@@ -419,10 +497,16 @@ pub fn build_main_panel() -> MainPanelWidgets {
         .build();
     overview_box.append(&toolbar_box);
     overview_box.append(&status_bar_box);
+    overview_box.append(&box_stale_banner);
     overview_box.append(&columns_box);
     overview_box.append(&console_panel_box);
 
-    let git_widgets = GitHeaderWidgets { lbl_git_badge };
+    let git_widgets = GitHeaderWidgets {
+        lbl_git_badge,
+        box_stale_banner,
+        lbl_stale_banner,
+        btn_stale_reload,
+    };
 
     MainPanelWidgets {
         overview_box,
@@ -674,5 +758,36 @@ mod tests {
         let (det_txt, det_cls, _) = format_git_badge(Some(&detached));
         assert_eq!(det_txt, "GIT: DETACHED @ deadbee [dirty]");
         assert_eq!(det_cls, "status-error");
+    }
+
+    #[test]
+    fn test_has_git_context_diverged() {
+        let base = stakhal_core::source::GitContext {
+            repo_root: std::path::PathBuf::from("/tmp/repo"),
+            branch: Some("main".to_string()),
+            detached: false,
+            short_hash: "1111111".to_string(),
+            full_hash: "1111111000000000".to_string(),
+            dirty: false,
+            ahead: None,
+            behind: None,
+        };
+        let mut dirty_same = base.clone();
+        dirty_same.dirty = true;
+        assert_eq!(
+            has_git_context_diverged(Some(&base), Some(&dirty_same)),
+            None
+        );
+
+        let mut other_branch = base.clone();
+        other_branch.branch = Some("feat/uart5-pi-comm".to_string());
+        assert!(has_git_context_diverged(Some(&base), Some(&other_branch)).is_some());
+
+        let mut new_commit = base.clone();
+        new_commit.short_hash = "2222222".to_string();
+        new_commit.full_hash = "2222222000000000".to_string();
+        assert!(has_git_context_diverged(Some(&base), Some(&new_commit)).is_some());
+
+        assert_eq!(has_git_context_diverged(None, None), None);
     }
 }

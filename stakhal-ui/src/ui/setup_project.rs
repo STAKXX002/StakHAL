@@ -103,7 +103,7 @@ pub fn refresh_git_context_ui(
     toolchain::git::spawn_git_task(
         move || toolchain::git::read_project_git_snapshot(&dir_buf),
         move |snapshot| {
-            let ctx_opt = {
+            let (ctx_opt, loaded_opt) = {
                 let st = state_cb.borrow();
                 let mut proj = st.project.borrow_mut();
                 if proj.git_refresh_gen != expected_gen
@@ -116,11 +116,31 @@ pub fn refresh_git_context_ui(
                     proj.loaded_git_context = snapshot.context.clone();
                 }
                 proj.local_branches = snapshot.branches;
-                snapshot.context
+                let has_loaded_proj = proj.loaded_project.is_some();
+                (
+                    snapshot.context,
+                    if has_loaded_proj {
+                        proj.loaded_git_context.clone()
+                    } else {
+                        None
+                    },
+                )
             };
             crate::ui::main_panel::apply_git_badge_to_label(
                 &widgets_cb.git_widgets.lbl_git_badge,
                 ctx_opt.as_ref(),
+            );
+            let diverged = if update_loaded_baseline {
+                None
+            } else {
+                crate::ui::main_panel::has_git_context_diverged(
+                    loaded_opt.as_ref(),
+                    ctx_opt.as_ref(),
+                )
+            };
+            crate::ui::main_panel::apply_stale_banner_ui(
+                &widgets_cb.git_widgets,
+                diverged.as_deref(),
             );
         },
     );
@@ -128,13 +148,29 @@ pub fn refresh_git_context_ui(
 
 /// Synchronous badge update from currently stored `ProjectState` git context.
 pub fn update_git_header_from_state(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
-    let st = state.borrow();
-    let proj = st.project.borrow();
-    let ctx = proj
-        .current_git_context
-        .as_ref()
-        .or(proj.loaded_git_context.as_ref());
-    crate::ui::main_panel::apply_git_badge_to_label(&widgets.git_widgets.lbl_git_badge, ctx);
+    let (ctx, diverged) = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        let ctx = proj
+            .current_git_context
+            .as_ref()
+            .or(proj.loaded_git_context.as_ref())
+            .cloned();
+        let div = if proj.loaded_project.is_some() {
+            crate::ui::main_panel::has_git_context_diverged(
+                proj.loaded_git_context.as_ref(),
+                proj.current_git_context.as_ref(),
+            )
+        } else {
+            None
+        };
+        (ctx, div)
+    };
+    crate::ui::main_panel::apply_git_badge_to_label(
+        &widgets.git_widgets.lbl_git_badge,
+        ctx.as_ref(),
+    );
+    crate::ui::main_panel::apply_stale_banner_ui(&widgets.git_widgets, diverged.as_deref());
 }
 
 pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
@@ -510,6 +546,34 @@ pub fn setup_project_handlers(
     let widgets_load = Rc::clone(widgets);
     widgets.btn_load.connect_clicked(move |_| {
         do_load_project(&state_load, &widgets_load);
+    });
+
+    let state_reload = Rc::clone(state);
+    let widgets_reload = Rc::clone(widgets);
+    widgets
+        .git_widgets
+        .btn_stale_reload
+        .connect_clicked(move |_| {
+            do_load_project(&state_reload, &widgets_reload);
+        });
+
+    let state_focus = Rc::clone(state);
+    let widgets_focus = Rc::clone(widgets);
+    widgets.window.connect_is_active_notify(move |win| {
+        if !win.is_active() {
+            return;
+        }
+        let dir_opt = {
+            let st = state_focus.borrow();
+            if st.build_trace.borrow().build_in_progress {
+                return;
+            }
+            let proj = st.project.borrow();
+            proj.project_dir.clone()
+        };
+        if let Some(dir) = dir_opt {
+            refresh_git_context_ui(&dir, false, &state_focus, &widgets_focus);
+        }
     });
 }
 
