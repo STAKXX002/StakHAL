@@ -342,6 +342,64 @@ pub fn execute_build_pipeline(
                 return;
             }
 
+            if flash_after_build {
+                if let Some((heading, body)) =
+                    format_flash_confirmation_message(snapshot.context.as_ref())
+                {
+                    let state_dlg = Rc::clone(&state_git);
+                    let widgets_dlg = Rc::clone(&widgets_git);
+                    let cmd_c = cmd.clone();
+                    let args_c = args.clone();
+                    let exec_c = exec_dir.clone();
+                    let dir_c = dir.clone();
+                    let bs_c = build_sys.clone();
+                    let cfg_c = cfg_cmd_opt.clone();
+
+                    present_message_dialog(
+                        &widgets_git.window,
+                        &heading,
+                        &body,
+                        None,
+                        &[
+                            ("Cancel", gtk4::ResponseType::Cancel),
+                            ("Flash Anyway", gtk4::ResponseType::Accept),
+                        ],
+                        Some(gtk4::ResponseType::Cancel),
+                        move |resp| {
+                            if resp == gtk4::ResponseType::Accept {
+                                append_log_text(
+                                    &widgets_dlg.build_log_view,
+                                    "[GIT] User confirmed Build & Flash with dirty/detached warning.",
+                                );
+                                proceed_configure_and_build(
+                                    cmd_c.clone(),
+                                    args_c.clone(),
+                                    exec_c.clone(),
+                                    dir_c.clone(),
+                                    bs_c.clone(),
+                                    cfg_c.clone(),
+                                    true,
+                                    &state_dlg,
+                                    &widgets_dlg,
+                                );
+                            } else {
+                                append_log_text(
+                                    &widgets_dlg.build_log_view,
+                                    "[FLASH] Cancelled by user during dirty/detached confirmation.",
+                                );
+                                update_build_status(
+                                    &widgets_dlg.lbl_build_status,
+                                    "CANCELLED",
+                                    StatusKind::Idle,
+                                );
+                                finish_build_pipeline_idle(&state_dlg, &widgets_dlg);
+                            }
+                        },
+                    );
+                    return;
+                }
+            }
+
             proceed_configure_and_build(
                 cmd,
                 args,
@@ -355,6 +413,40 @@ pub fn execute_build_pipeline(
             );
         },
     );
+}
+
+/// Return a confirmation prompt `(heading, body)` when flashing from a dirty tree or
+/// detached `HEAD`, or `None` when flashing from a clean named branch or non-git folder.
+pub fn format_flash_confirmation_message(
+    git_ctx: Option<&stakhal_core::source::GitContext>,
+) -> Option<(String, String)> {
+    let ctx = git_ctx?;
+    if !ctx.dirty && !ctx.detached {
+        return None;
+    }
+
+    let mut reasons = Vec::new();
+    if ctx.detached {
+        reasons.push("repository is on a DETACHED HEAD");
+    }
+    if ctx.dirty {
+        reasons.push("working tree has uncommitted changes");
+    }
+    let heading = if ctx.detached && ctx.dirty {
+        "Confirm Flash (Detached HEAD & Dirty Tree)"
+    } else if ctx.detached {
+        "Confirm Flash (Detached HEAD)"
+    } else {
+        "Confirm Flash (Uncommitted Changes)"
+    };
+    let body = format!(
+        "Target firmware is about to be built and flashed from:\n  Branch: {}\n  Commit: {} ({})\n\nWarning: {}.\nDo you want to proceed with Build & Flash?",
+        ctx.branch_or_detached_label(),
+        ctx.short_hash,
+        ctx.full_hash,
+        reasons.join(" and ")
+    );
+    Some((heading.to_string(), body))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1307,5 +1399,35 @@ mod tests {
         assert!(dirty_line.contains("Commit: a1b2c3d (a1b2c3d4e5f60000)"));
         assert!(dirty_line.contains("Dirty: YES"));
         assert!(dirty_line.contains("+1/-0"));
+    }
+
+    #[test]
+    fn test_format_flash_confirmation_message() {
+        assert_eq!(format_flash_confirmation_message(None), None);
+
+        let mut ctx = stakhal_core::source::GitContext {
+            repo_root: PathBuf::from("/tmp/repo"),
+            branch: Some("main".to_string()),
+            detached: false,
+            short_hash: "1234567".to_string(),
+            full_hash: "1234567890abcdef".to_string(),
+            dirty: false,
+            ahead: None,
+            behind: None,
+        };
+        assert_eq!(format_flash_confirmation_message(Some(&ctx)), None);
+
+        ctx.dirty = true;
+        let (h_dirty, b_dirty) = format_flash_confirmation_message(Some(&ctx)).unwrap();
+        assert!(h_dirty.contains("Uncommitted Changes"));
+        assert!(b_dirty.contains("main"));
+        assert!(b_dirty.contains("1234567"));
+
+        ctx.detached = true;
+        ctx.branch = None;
+        let (h_both, b_both) = format_flash_confirmation_message(Some(&ctx)).unwrap();
+        assert!(h_both.contains("Detached HEAD"));
+        assert!(b_both.contains("DETACHED HEAD"));
+        assert!(b_both.contains("uncommitted changes"));
     }
 }
