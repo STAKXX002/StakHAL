@@ -45,6 +45,13 @@
 - **Dynamic Quick-Send Buttons**: Surfaces one-click action buttons generated directly from discovered firmware `commandTable` entries (`GO`, `CAL`, `STOP`, `RET`, etc.) when present.
 - **Build -> Flash -> Observe Loop**: Automatically switches to the Serial Monitor view on successful flash and retries port reconnection across target reset and USB re-enumeration.
 
+### 6. Git Branch & Commit Traceability
+- **Header Branch Identity & Safe Switcher**: Displays the active Git branch, short commit hash, ahead/behind counts, dirty-tree flag, and distinct detached-HEAD indicator directly in the project status bar alongside a safe branch dropdown (`git checkout <branch>` with dirty-tree refusal — never `--force` or auto-stash).
+- **Stale Project View Guard**: Stores the loaded branch and `HEAD` baseline on project load and asynchronously re-reads Git state on window focus and right before Build / Build & Flash, surfacing a reload prompt if disk state diverged so stale `.ioc` pinouts or state diagrams are never silently compiled or flashed.
+- **Pre-Build, Pre-Flash & Confirmation Prompts**: Echoes full branch, commit, and dirty status into the build console before compilation and flashing, and requires explicit confirmation before `Build & Flash` on a dirty working tree or detached `HEAD`.
+- **Serial Boot Banner Comparison**: Compares incoming `STAKHAL_BUILD:` / `AA_BUILD:` boot banners against the last built and loaded Git context (both bare-hash and optional `branch=<name>` banners) to highlight matches vs mismatches on the connected board.
+- **Per-Project Branch Memory**: Optionally records the last active branch per project directory in `last_project.json`.
+
 ---
 
 ## Installation & Setup
@@ -212,6 +219,10 @@ For the `AA_NS_STM32` target, StakHAL generates `Core/Inc/stakhal_build_info.h` 
 #define STAKHAL_TARGET_NAME "AA_NS_STM32"
 #define STAKHAL_BUILD_HASH "<git-hash>"
 #define AA_BUILD_HASH "<git-hash>"
+#define STAKHAL_BUILD_BRANCH "<branch-or-DETACHED>"
+#define STAKHAL_BUILD_COMMIT "<short-hash>"
+#define STAKHAL_BUILD_DIRTY 0
+#define STAKHAL_BUILD_DETACHED 0
 #define STAKHAL_MCU_FAMILY "STM32F4"
 #define STAKHAL_MCU_PART "STM32F446RET6"
 #define STAKHAL_SYSCLK_FREQ_HZ 180000000UL
