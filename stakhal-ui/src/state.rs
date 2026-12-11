@@ -13,6 +13,10 @@ pub struct ProjectState {
     pub discovered_main_c: Option<PathBuf>,
     pub loaded_project: Option<Project>,
     pub target_override: Option<String>,
+    pub loaded_git_context: Option<stakhal_core::source::GitContext>,
+    pub current_git_context: Option<stakhal_core::source::GitContext>,
+    pub local_branches: Vec<String>,
+    pub git_refresh_gen: u64,
 }
 
 /// Domain cell: compilation pipeline, flashing progress, and build traceability
@@ -25,7 +29,9 @@ pub struct BuildTraceState {
     pub selected_probe: Option<String>,
     pub is_traceability_enabled: bool,
     pub captured_build_hash: Option<String>,
+    pub captured_build_banner: Option<crate::toolchain::traceability::ParsedBuildBanner>,
     pub is_captured_hash_dirty: bool,
+    pub last_build_git_context: Option<stakhal_core::source::GitContext>,
     pub traceability_verify_start: Option<std::time::Instant>,
     pub flash_verify_start: Option<std::time::Instant>,
     pub traceability_was_matched: bool,
@@ -510,6 +516,7 @@ pub struct AppWidgets {
     pub lbl_mcu_name: gtk4::Label,
     pub lbl_build_traceability: gtk4::Label,
     pub area_traceability_verify: gtk4::DrawingArea,
+    pub git_widgets: crate::ui::main_panel::GitHeaderWidgets,
     pub lbl_periph_header: gtk4::Label,
     pub lbl_region_header: gtk4::Label,
     pub list_peripherals: gtk4::ListBox,
@@ -546,6 +553,7 @@ pub struct AppWidgets {
     pub combo_baud: gtk4::DropDown,
     pub btn_connect_serial: gtk4::Button,
     pub lbl_serial_status: gtk4::Label,
+    pub lbl_serial_git_match: gtk4::Label,
     pub btn_clear_serial: gtk4::Button,
     pub serial_log_view: gtk4::TextView,
     pub serial_scrolled: gtk4::ScrolledWindow,

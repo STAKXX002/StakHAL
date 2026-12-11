@@ -251,10 +251,218 @@ pub fn execute_build_pipeline(
         }
     };
 
+    let cfg_cmd_opt = toolchain::builder::get_cmake_configure_command(&build_sys, &dir);
+    if cfg_cmd_opt.is_some() {
+        update_build_status(
+            &widgets.lbl_build_status,
+            "CONFIGURING...",
+            StatusKind::Active,
+        );
+    }
+
+    // Re-read git context asynchronously off the GTK main thread right before build/flash
+    // so we never silently compile or flash against a stale branch/HEAD snapshot.
+    let dir_git = dir.clone();
+    let state_git = Rc::clone(state);
+    let widgets_git = Rc::clone(widgets);
+    toolchain::git::spawn_git_task(
+        move || toolchain::git::read_project_git_snapshot(&dir_git),
+        move |snapshot| {
+            let (loaded_baseline, has_loaded_proj) = {
+                let st = state_git.borrow();
+                let mut proj = st.project.borrow_mut();
+                if proj.project_dir.as_deref() == Some(dir.as_path()) {
+                    proj.current_git_context = snapshot.context.clone();
+                    proj.local_branches = snapshot.branches;
+                }
+                (
+                    proj.loaded_git_context.clone(),
+                    proj.loaded_project.is_some(),
+                )
+            };
+
+            crate::ui::main_panel::apply_git_badge_to_label(
+                &widgets_git.git_widgets.lbl_git_badge,
+                snapshot.context.as_ref(),
+            );
+
+            let diverged = if has_loaded_proj {
+                crate::ui::main_panel::has_git_context_diverged(
+                    loaded_baseline.as_ref(),
+                    snapshot.context.as_ref(),
+                )
+            } else {
+                None
+            };
+            crate::ui::main_panel::apply_stale_banner_ui(
+                &widgets_git.git_widgets,
+                diverged.as_deref(),
+            );
+
+            if let Some(reason) = diverged {
+                append_log_text(
+                    &widgets_git.build_log_view,
+                    &format!(
+                        "[GIT STALE] {} Halting {} to prevent acting on stale project state. Please reload project.",
+                        reason,
+                        if flash_after_build { "Build & Flash" } else { "Build" }
+                    ),
+                );
+                update_build_status(
+                    &widgets_git.lbl_build_status,
+                    "STALE RELOAD",
+                    StatusKind::Error,
+                );
+                widgets_git.toast_overlay.add_toast(adw::Toast::new(
+                    "Branch/HEAD changed since load — reload project before building",
+                ));
+                finish_build_pipeline_idle(&state_git, &widgets_git);
+
+                let state_dlg = Rc::clone(&state_git);
+                let widgets_dlg = Rc::clone(&widgets_git);
+                present_message_dialog(
+                    &widgets_git.window,
+                    "Project View Is Stale",
+                    &format!(
+                        "{}\n\nReload the project so state machines, pinout, and command buttons match disk before building.",
+                        reason
+                    ),
+                    None,
+                    &[
+                        ("Cancel", gtk4::ResponseType::Cancel),
+                        ("Reload Project", gtk4::ResponseType::Accept),
+                    ],
+                    Some(gtk4::ResponseType::Accept),
+                    move |resp| {
+                        if resp == gtk4::ResponseType::Accept {
+                            crate::ui::setup_project::do_load_project(&state_dlg, &widgets_dlg);
+                        }
+                    },
+                );
+                return;
+            }
+
+            if flash_after_build {
+                if let Some((heading, body)) =
+                    format_flash_confirmation_message(snapshot.context.as_ref())
+                {
+                    let state_dlg = Rc::clone(&state_git);
+                    let widgets_dlg = Rc::clone(&widgets_git);
+                    let cmd_c = cmd.clone();
+                    let args_c = args.clone();
+                    let exec_c = exec_dir.clone();
+                    let dir_c = dir.clone();
+                    let bs_c = build_sys.clone();
+                    let cfg_c = cfg_cmd_opt.clone();
+
+                    present_message_dialog(
+                        &widgets_git.window,
+                        &heading,
+                        &body,
+                        None,
+                        &[
+                            ("Cancel", gtk4::ResponseType::Cancel),
+                            ("Flash Anyway", gtk4::ResponseType::Accept),
+                        ],
+                        Some(gtk4::ResponseType::Cancel),
+                        move |resp| {
+                            if resp == gtk4::ResponseType::Accept {
+                                append_log_text(
+                                    &widgets_dlg.build_log_view,
+                                    "[GIT] User confirmed Build & Flash with dirty/detached warning.",
+                                );
+                                proceed_configure_and_build(
+                                    cmd_c.clone(),
+                                    args_c.clone(),
+                                    exec_c.clone(),
+                                    dir_c.clone(),
+                                    bs_c.clone(),
+                                    cfg_c.clone(),
+                                    true,
+                                    &state_dlg,
+                                    &widgets_dlg,
+                                );
+                            } else {
+                                append_log_text(
+                                    &widgets_dlg.build_log_view,
+                                    "[FLASH] Cancelled by user during dirty/detached confirmation.",
+                                );
+                                update_build_status(
+                                    &widgets_dlg.lbl_build_status,
+                                    "CANCELLED",
+                                    StatusKind::Idle,
+                                );
+                                finish_build_pipeline_idle(&state_dlg, &widgets_dlg);
+                            }
+                        },
+                    );
+                    return;
+                }
+            }
+
+            proceed_configure_and_build(
+                cmd,
+                args,
+                exec_dir,
+                dir,
+                build_sys,
+                cfg_cmd_opt,
+                flash_after_build,
+                &state_git,
+                &widgets_git,
+            );
+        },
+    );
+}
+
+/// Return a confirmation prompt `(heading, body)` when flashing from a dirty tree or
+/// detached `HEAD`, or `None` when flashing from a clean named branch or non-git folder.
+pub fn format_flash_confirmation_message(
+    git_ctx: Option<&stakhal_core::source::GitContext>,
+) -> Option<(String, String)> {
+    let ctx = git_ctx?;
+    if !ctx.dirty && !ctx.detached {
+        return None;
+    }
+
+    let mut reasons = Vec::new();
+    if ctx.detached {
+        reasons.push("repository is on a DETACHED HEAD");
+    }
+    if ctx.dirty {
+        reasons.push("working tree has uncommitted changes");
+    }
+    let heading = if ctx.detached && ctx.dirty {
+        "Confirm Flash (Detached HEAD & Dirty Tree)"
+    } else if ctx.detached {
+        "Confirm Flash (Detached HEAD)"
+    } else {
+        "Confirm Flash (Uncommitted Changes)"
+    };
+    let body = format!(
+        "Target firmware is about to be built and flashed from:\n  Branch: {}\n  Commit: {} ({})\n\nWarning: {}.\nDo you want to proceed with Build & Flash?",
+        ctx.branch_or_detached_label(),
+        ctx.short_hash,
+        ctx.full_hash,
+        reasons.join(" and ")
+    );
+    Some((heading.to_string(), body))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn proceed_configure_and_build(
+    cmd: String,
+    args: Vec<String>,
+    exec_dir: PathBuf,
+    dir: PathBuf,
+    build_sys: toolchain::builder::BuildSystem,
+    cfg_cmd_opt: Option<(String, Vec<String>, PathBuf)>,
+    flash_after_build: bool,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
     // Run unconfigured CMake projects off the GTK main thread before invoking build.
-    if let Some((cfg_cmd, cfg_args, cfg_dir)) =
-        toolchain::builder::get_cmake_configure_command(&build_sys, &dir)
-    {
+    if let Some((cfg_cmd, cfg_args, cfg_dir)) = cfg_cmd_opt {
         update_build_status(
             &widgets.lbl_build_status,
             "CONFIGURING...",
@@ -365,6 +573,40 @@ pub fn execute_build_pipeline(
     );
 }
 
+/// Format a concise Git context header line printed to the build console before compiling
+/// or flashing.
+pub fn format_git_console_banner(
+    stage: &str,
+    git_ctx: Option<&stakhal_core::source::GitContext>,
+) -> String {
+    match git_ctx {
+        Some(ctx) => {
+            let dirty_word = if ctx.dirty {
+                "YES (uncommitted changes)"
+            } else {
+                "no"
+            };
+            let ab = match (ctx.ahead, ctx.behind) {
+                (Some(a), Some(b)) if a > 0 || b > 0 => format!(" | Ahead/Behind: +{a}/-{b}"),
+                _ => String::new(),
+            };
+            format!(
+                "[GIT {}] Branch: {} | Commit: {} ({}) | Dirty: {}{}",
+                stage,
+                ctx.branch_or_detached_label(),
+                ctx.short_hash,
+                ctx.full_hash,
+                dirty_word,
+                ab
+            )
+        }
+        None => format!(
+            "[GIT {}] Repository: none (non-git project directory)",
+            stage
+        ),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_build_stage(
     cmd: String,
@@ -376,6 +618,20 @@ fn run_build_stage(
     state: &Rc<RefCell<AppState>>,
     widgets: &Rc<AppWidgets>,
 ) {
+    // Snapshot and record the latest Git context for this build so compile & serial banner
+    // checks know exact branch, commit, and dirty status.
+    let git_ctx_snapshot = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        let ctx = proj
+            .current_git_context
+            .clone()
+            .or_else(|| proj.loaded_git_context.clone());
+        drop(proj);
+        st.build_trace.borrow_mut().last_build_git_context = ctx.clone();
+        ctx
+    };
+
     // Generate build-info header before invoking compiler
     let target_override = state.borrow().project.borrow().target_override.clone();
     let target = toolchain::traceability::resolve_target_for_project_with_override(
@@ -406,6 +662,10 @@ fn run_build_stage(
     append_log_text(
         &widgets.build_log_view,
         "============================================================",
+    );
+    append_log_text(
+        &widgets.build_log_view,
+        &format_git_console_banner("PRE-BUILD", git_ctx_snapshot.as_ref()),
     );
     append_log_text(
         &widgets.build_log_view,
@@ -713,8 +973,59 @@ fn apply_traceability_status_to_label(
     }
 }
 
+fn apply_serial_git_match_label(
+    label: &gtk4::Label,
+    status: &toolchain::traceability::SerialGitMatchStatus,
+) {
+    for cls in ["status-ready", "status-active", "status-error", "dim-label"] {
+        label.remove_css_class(cls);
+    }
+
+    match status {
+        toolchain::traceability::SerialGitMatchStatus::NoBannerYet => {
+            label.set_text("SERIAL BUILD: Waiting for boot banner (STAKHAL_BUILD: / AA_BUILD:)");
+            label.add_css_class("dim-label");
+        }
+        toolchain::traceability::SerialGitMatchStatus::UnknownBuild => {
+            label.set_text("SERIAL BUILD: Firmware hash received (no local Git context to verify)");
+            label.add_css_class("dim-label");
+        }
+        toolchain::traceability::SerialGitMatchStatus::MatchesBuild { summary, is_dirty } => {
+            if *is_dirty {
+                label.set_text(&format!(
+                    "SERIAL BUILD: Running firmware matches loaded branch ({}) [dirty build]",
+                    summary
+                ));
+                label.add_css_class("status-active");
+            } else {
+                label.set_text(&format!(
+                    "SERIAL BUILD: Running firmware matches loaded branch ({})",
+                    summary
+                ));
+                label.add_css_class("status-ready");
+            }
+        }
+        toolchain::traceability::SerialGitMatchStatus::Mismatch { running, expected } => {
+            label.set_text(&format!(
+                "SERIAL BUILD: Board is running a different build ({}) — expected {}",
+                running, expected
+            ));
+            label.add_css_class("status-error");
+        }
+    }
+}
+
 pub fn update_traceability_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
-    let (project_dir, main_c_path, target_override, build_in_progress, captured_hash) = {
+    let (
+        project_dir,
+        main_c_path,
+        target_override,
+        build_in_progress,
+        captured_hash,
+        captured_banner,
+        last_build_git,
+        loaded_git,
+    ) = {
         let st = state.borrow();
         let proj = st.project.borrow();
         let bt = st.build_trace.borrow();
@@ -724,8 +1035,20 @@ pub fn update_traceability_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWid
             proj.target_override.clone(),
             bt.build_in_progress,
             bt.captured_build_hash.clone(),
+            bt.captured_build_banner.clone(),
+            bt.last_build_git_context.clone(),
+            proj.loaded_git_context
+                .clone()
+                .or_else(|| proj.current_git_context.clone()),
         )
     };
+
+    let banner_match = toolchain::traceability::compare_serial_banner_to_git(
+        captured_banner.as_ref(),
+        last_build_git.as_ref(),
+        loaded_git.as_ref(),
+    );
+    apply_serial_git_match_label(&widgets.lbl_serial_git_match, &banner_match);
 
     let status = match (&project_dir, &captured_hash) {
         (Some(dir), Some(hash)) => toolchain::traceability::compare_build_hash_to_head(dir, hash),
@@ -994,11 +1317,25 @@ pub fn run_flash_stage(
     }
 
     let (cmd, args) = toolchain::flasher::build_flash_command(probe_serial.as_deref(), &artifact);
+    let git_ctx_for_flash = {
+        let st = state.borrow();
+        let bt_ctx = st.build_trace.borrow().last_build_git_context.clone();
+        bt_ctx.or_else(|| {
+            let proj = st.project.borrow();
+            proj.current_git_context
+                .clone()
+                .or_else(|| proj.loaded_git_context.clone())
+        })
+    };
 
     update_build_status(&widgets.lbl_build_status, "FLASHING...", StatusKind::Active);
     append_log_text(
         &widgets.build_log_view,
         "\n============================================================",
+    );
+    append_log_text(
+        &widgets.build_log_view,
+        &format_git_console_banner("PRE-FLASH", git_ctx_for_flash.as_ref()),
     );
     append_log_text(
         &widgets.build_log_view,
@@ -1097,4 +1434,63 @@ pub fn run_flash_stage(
 
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_git_console_banner() {
+        let non_git = format_git_console_banner("PRE-BUILD", None);
+        assert!(non_git.contains("[GIT PRE-BUILD]"));
+        assert!(non_git.contains("non-git"));
+
+        let ctx = stakhal_core::source::GitContext {
+            repo_root: PathBuf::from("/tmp/repo"),
+            branch: Some("feat/serial-link".to_string()),
+            detached: false,
+            short_hash: "a1b2c3d".to_string(),
+            full_hash: "a1b2c3d4e5f60000".to_string(),
+            dirty: true,
+            ahead: Some(1),
+            behind: Some(0),
+        };
+        let dirty_line = format_git_console_banner("PRE-FLASH", Some(&ctx));
+        assert!(dirty_line.contains("[GIT PRE-FLASH]"));
+        assert!(dirty_line.contains("Branch: feat/serial-link"));
+        assert!(dirty_line.contains("Commit: a1b2c3d (a1b2c3d4e5f60000)"));
+        assert!(dirty_line.contains("Dirty: YES"));
+        assert!(dirty_line.contains("+1/-0"));
+    }
+
+    #[test]
+    fn test_format_flash_confirmation_message() {
+        assert_eq!(format_flash_confirmation_message(None), None);
+
+        let mut ctx = stakhal_core::source::GitContext {
+            repo_root: PathBuf::from("/tmp/repo"),
+            branch: Some("main".to_string()),
+            detached: false,
+            short_hash: "1234567".to_string(),
+            full_hash: "1234567890abcdef".to_string(),
+            dirty: false,
+            ahead: None,
+            behind: None,
+        };
+        assert_eq!(format_flash_confirmation_message(Some(&ctx)), None);
+
+        ctx.dirty = true;
+        let (h_dirty, b_dirty) = format_flash_confirmation_message(Some(&ctx)).unwrap();
+        assert!(h_dirty.contains("Uncommitted Changes"));
+        assert!(b_dirty.contains("main"));
+        assert!(b_dirty.contains("1234567"));
+
+        ctx.detached = true;
+        ctx.branch = None;
+        let (h_both, b_both) = format_flash_confirmation_message(Some(&ctx)).unwrap();
+        assert!(h_both.contains("Detached HEAD"));
+        assert!(b_both.contains("DETACHED HEAD"));
+        assert!(b_both.contains("uncommitted changes"));
+    }
 }

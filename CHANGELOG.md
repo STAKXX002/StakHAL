@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- End-to-end Git branch, commit, and dirty-tree awareness across `stakhal-core::source::git_info` (`GitContext`, `read_git_context`, `list_local_branches`) supporting branches, detached `HEAD`, subdirectories, and linked worktrees.
+- Header Git status badge (branch, short hash, ahead/behind, dirty flag, distinct detached-HEAD indicator), stale-branch reload banner, and pre-build/pre-flash Git divergence checks running asynchronously off the GTK main thread.
+- Extended `stakhal_build_info.h` template macros (`STAKHAL_BUILD_BRANCH`, `STAKHAL_BUILD_COMMIT`, `STAKHAL_BUILD_DIRTY`, `STAKHAL_BUILD_DETACHED`) alongside backward-compatible `AA_BUILD_HASH` and `STAKHAL_BUILD_HASH` macros.
+- Pre-build and pre-flash Git console banners, non-blocking `Build & Flash` confirmation dialog on dirty trees or detached `HEAD`, and Serial Monitor boot-banner vs. build Git context match/mismatch status.
+- Safe header branch switcher dropdown with dirty-tree refusal guard (never uses `--force` or auto-stash) and per-project last branch persistence with validation in `AppConfig`.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added

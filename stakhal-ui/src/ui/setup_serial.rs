@@ -103,17 +103,26 @@ pub fn attach_serial_rx_pump(
                         &data,
                     );
 
-                    let parsed_banner = toolchain::traceability::parse_build_banner_line(&data);
-                    if let Some((ref hash, is_dirty)) = parsed_banner {
+                    let parsed_banner = toolchain::traceability::parse_extended_build_banner(&data);
+                    if let Some(ref banner) = parsed_banner {
                         {
                             let st = state_timer.borrow();
                             let mut bt = st.build_trace.borrow_mut();
-                            bt.captured_build_hash = Some(hash.clone());
-                            bt.is_captured_hash_dirty = is_dirty;
+                            bt.captured_build_hash = Some(banner.hash_token.clone());
+                            bt.captured_build_banner = Some(banner.clone());
+                            bt.is_captured_hash_dirty = banner.is_dirty;
                         }
                         append_log_text(
                             &widgets_timer.build_log_view,
-                            &format!("[TRACE] Captured running build hash from serial: {}", hash),
+                            &format!(
+                                "[TRACE] Captured running build banner from serial: {}{}",
+                                banner.hash_token,
+                                banner
+                                    .branch
+                                    .as_deref()
+                                    .map(|b| format!(" (branch: {b})"))
+                                    .unwrap_or_default()
+                            ),
                         );
                         crate::ui::setup_build_flash::update_traceability_ui(
                             &state_timer,
@@ -199,9 +208,12 @@ pub fn attach_serial_rx_pump(
                         }
                     }
 
+                    let parsed_pair = parsed_banner
+                        .as_ref()
+                        .map(|b| (b.hash_token.clone(), b.is_dirty));
                     process_hil_rx_data(
                         &data,
-                        parsed_banner.as_ref(),
+                        parsed_pair.as_ref(),
                         matched_state_for_hil.as_deref(),
                         &state_timer,
                         &widgets_timer,

@@ -28,6 +28,10 @@ pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &
         {
             let mut proj = st.project.borrow_mut();
             proj.project_dir = Some(dir.to_path_buf());
+            proj.loaded_git_context = None;
+            proj.current_git_context = None;
+            proj.local_branches.clear();
+            proj.git_refresh_gen = proj.git_refresh_gen.wrapping_add(1);
             match &discovery_res {
                 Ok((ioc_path, main_c_path)) => {
                     proj.discovered_ioc = Some(ioc_path.clone());
@@ -74,6 +78,112 @@ pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &
     }
 
     update_traceability_ui(state, widgets);
+    refresh_git_context_ui(dir, false, state, widgets);
+}
+
+/// Asynchronously read `GitContext` and branch list on a worker thread, store in
+/// `ProjectState`, and update the header badge UI, discarding stale results if `project_dir` changed.
+pub fn refresh_git_context_ui(
+    dir: &Path,
+    update_loaded_baseline: bool,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) {
+    let dir_buf = dir.to_path_buf();
+    let expected_gen = {
+        let st = state.borrow();
+        let mut proj = st.project.borrow_mut();
+        proj.git_refresh_gen = proj.git_refresh_gen.wrapping_add(1);
+        proj.git_refresh_gen
+    };
+
+    let state_cb = Rc::clone(state);
+    let widgets_cb = Rc::clone(widgets);
+    let expected_dir = dir_buf.clone();
+    toolchain::git::spawn_git_task(
+        move || toolchain::git::read_project_git_snapshot(&dir_buf),
+        move |snapshot| {
+            let (ctx_opt, loaded_opt, branches) = {
+                let st = state_cb.borrow();
+                let mut proj = st.project.borrow_mut();
+                if proj.git_refresh_gen != expected_gen
+                    || proj.project_dir.as_deref() != Some(expected_dir.as_path())
+                {
+                    return;
+                }
+                proj.current_git_context = snapshot.context.clone();
+                if update_loaded_baseline {
+                    proj.loaded_git_context = snapshot.context.clone();
+                    if let Some(branch) = snapshot.context.as_ref().and_then(|c| c.branch.as_ref())
+                    {
+                        crate::config::save_project_branch(
+                            &expected_dir.display().to_string(),
+                            branch,
+                        );
+                    }
+                }
+                proj.local_branches = snapshot.branches.clone();
+                let has_loaded_proj = proj.loaded_project.is_some();
+                (
+                    snapshot.context,
+                    if has_loaded_proj {
+                        proj.loaded_git_context.clone()
+                    } else {
+                        None
+                    },
+                    snapshot.branches,
+                )
+            };
+            crate::ui::main_panel::apply_git_badge_to_label(
+                &widgets_cb.git_widgets.lbl_git_badge,
+                ctx_opt.as_ref(),
+            );
+            crate::ui::main_panel::populate_branch_dropdown(
+                &widgets_cb.git_widgets,
+                &branches,
+                ctx_opt.as_ref(),
+            );
+            let diverged = if update_loaded_baseline {
+                None
+            } else {
+                crate::ui::main_panel::has_git_context_diverged(
+                    loaded_opt.as_ref(),
+                    ctx_opt.as_ref(),
+                )
+            };
+            crate::ui::main_panel::apply_stale_banner_ui(
+                &widgets_cb.git_widgets,
+                diverged.as_deref(),
+            );
+        },
+    );
+}
+
+/// Synchronous badge update from currently stored `ProjectState` git context.
+pub fn update_git_header_from_state(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let (ctx, diverged) = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        let ctx = proj
+            .current_git_context
+            .as_ref()
+            .or(proj.loaded_git_context.as_ref())
+            .cloned();
+        let div = if proj.loaded_project.is_some() {
+            crate::ui::main_panel::has_git_context_diverged(
+                proj.loaded_git_context.as_ref(),
+                proj.current_git_context.as_ref(),
+            )
+        } else {
+            None
+        };
+        (ctx, div)
+    };
+    crate::ui::main_panel::apply_git_badge_to_label(
+        &widgets.git_widgets.lbl_git_badge,
+        ctx.as_ref(),
+    );
+    crate::ui::main_panel::apply_stale_banner_ui(&widgets.git_widgets, diverged.as_deref());
 }
 
 pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
@@ -115,6 +225,7 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
     match load_project(&ioc_path, &main_c_path) {
         Ok(project) => {
             apply_loaded_project(project, &main_c_path, state, widgets);
+            refresh_git_context_ui(&dir_path, true, state, widgets);
         }
 
         Err(err) => {
@@ -449,6 +560,155 @@ pub fn setup_project_handlers(
     widgets.btn_load.connect_clicked(move |_| {
         do_load_project(&state_load, &widgets_load);
     });
+
+    let state_reload = Rc::clone(state);
+    let widgets_reload = Rc::clone(widgets);
+    widgets
+        .git_widgets
+        .btn_stale_reload
+        .connect_clicked(move |_| {
+            do_load_project(&state_reload, &widgets_reload);
+        });
+
+    let state_focus = Rc::clone(state);
+    let widgets_focus = Rc::clone(widgets);
+    widgets.window.connect_is_active_notify(move |win| {
+        if !win.is_active() {
+            return;
+        }
+        let dir_opt = {
+            let st = state_focus.borrow();
+            if st.build_trace.borrow().build_in_progress {
+                return;
+            }
+            let proj = st.project.borrow();
+            proj.project_dir.clone()
+        };
+        if let Some(dir) = dir_opt {
+            refresh_git_context_ui(&dir, false, &state_focus, &widgets_focus);
+        }
+    });
+
+    // Safe Branch Switcher Dropdown
+    let state_branch = Rc::clone(state);
+    let widgets_branch = Rc::clone(widgets);
+    widgets
+        .git_widgets
+        .combo_git_branches
+        .connect_selected_notify(move |cb| {
+            if widgets_branch.git_widgets.updating_git_branches.get() {
+                return;
+            }
+            let sel_idx = cb.selected();
+            let chosen = cb
+                .model()
+                .and_then(|m| m.downcast::<gtk4::StringList>().ok())
+                .and_then(|sl| sl.string(sel_idx))
+                .map(|s| s.to_string());
+            let Some(branch_name) = chosen else {
+                return;
+            };
+            if branch_name == "No Branches" || branch_name.starts_with("(detached @") {
+                return;
+            }
+
+            let (dir_opt, current_ctx, branches, build_busy) = {
+                let st = state_branch.borrow();
+                let proj = st.project.borrow();
+                let busy = st.build_trace.borrow().build_in_progress;
+                (
+                    proj.project_dir.clone(),
+                    proj.current_git_context.clone(),
+                    proj.local_branches.clone(),
+                    busy,
+                )
+            };
+
+            if build_busy {
+                widgets_branch.toast_overlay.add_toast(adw::Toast::new(
+                    "Cannot switch branch while a build is active",
+                ));
+                crate::ui::main_panel::populate_branch_dropdown(
+                    &widgets_branch.git_widgets,
+                    &branches,
+                    current_ctx.as_ref(),
+                );
+                return;
+            }
+
+            if current_ctx
+                .as_ref()
+                .is_some_and(|c| !c.detached && c.branch.as_deref() == Some(branch_name.as_str()))
+            {
+                return;
+            }
+
+            let Some(dir) = dir_opt else {
+                return;
+            };
+
+            cb.set_sensitive(false);
+            let st_cb = Rc::clone(&state_branch);
+            let wg_cb = Rc::clone(&widgets_branch);
+            let dir_worker = dir.clone();
+            let branch_worker = branch_name.clone();
+            toolchain::git::spawn_git_task(
+                move || toolchain::git::checkout_branch_safe(&dir_worker, &branch_worker),
+                move |outcome| {
+                    wg_cb.git_widgets.combo_git_branches.set_sensitive(true);
+                    match outcome {
+                        toolchain::git::BranchCheckoutOutcome::Switched(new_ctx) => {
+                            append_log_text(
+                                &wg_cb.build_log_view,
+                                &format!(
+                                    "[GIT] Checked out `{}` — reloading project from disk.",
+                                    new_ctx.format_summary()
+                                ),
+                            );
+                            wg_cb.toast_overlay.add_toast(adw::Toast::new(&format!(
+                                "Switched to `{}` — reloading project",
+                                new_ctx.branch_or_detached_label()
+                            )));
+                            do_load_project(&st_cb, &wg_cb);
+                        }
+                        toolchain::git::BranchCheckoutOutcome::RefusedDirtyTree(msg) => {
+                            append_log_text(&wg_cb.build_log_view, &format!("[GIT REFUSED] {msg}"));
+                            wg_cb.toast_overlay.add_toast(adw::Toast::new(&msg));
+                            let (branches, ctx) = {
+                                let st = st_cb.borrow();
+                                let proj = st.project.borrow();
+                                (
+                                    proj.local_branches.clone(),
+                                    proj.current_git_context.clone(),
+                                )
+                            };
+                            crate::ui::main_panel::populate_branch_dropdown(
+                                &wg_cb.git_widgets,
+                                &branches,
+                                ctx.as_ref(),
+                            );
+                        }
+                        toolchain::git::BranchCheckoutOutcome::Failed(err) => {
+                            append_log_text(&wg_cb.build_log_view, &format!("[GIT ERROR] {err}"));
+                            wg_cb.toast_overlay.add_toast(adw::Toast::new(&err));
+                            let (branches, ctx) = {
+                                let st = st_cb.borrow();
+                                let proj = st.project.borrow();
+                                (
+                                    proj.local_branches.clone(),
+                                    proj.current_git_context.clone(),
+                                )
+                            };
+                            crate::ui::main_panel::populate_branch_dropdown(
+                                &wg_cb.git_widgets,
+                                &branches,
+                                ctx.as_ref(),
+                            );
+                        }
+                    }
+                },
+            );
+        });
 }
 
 pub fn check_last_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
@@ -458,9 +718,16 @@ pub fn check_last_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets
         widgets.toast_overlay.add_toast(adw::Toast::new(&msg));
     }
     if let Some(dir_str) = config.project_dir {
-        let path = PathBuf::from(dir_str);
+        let saved_branch = config.project_branches.get(&dir_str).cloned();
+        let path = PathBuf::from(&dir_str);
         if path.exists() {
             try_discover_folder(&path, state, widgets);
+            if let Some(ref expected_branch) = saved_branch {
+                append_log_text(
+                    &widgets.build_log_view,
+                    &format!("[CONFIG] Last used branch for project: {}", expected_branch),
+                );
+            }
         }
     }
 }

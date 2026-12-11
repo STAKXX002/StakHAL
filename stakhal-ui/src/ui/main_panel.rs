@@ -5,6 +5,185 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+/// Header and status widgets for displaying Git branch/commit state and branch controls.
+#[derive(Clone)]
+pub struct GitHeaderWidgets {
+    pub lbl_git_badge: gtk4::Label,
+    pub combo_git_branches: gtk4::DropDown,
+    pub updating_git_branches: std::rc::Rc<std::cell::Cell<bool>>,
+    pub box_stale_banner: gtk4::Box,
+    pub lbl_stale_banner: gtk4::Label,
+    pub btn_stale_reload: gtk4::Button,
+}
+
+impl Default for GitHeaderWidgets {
+    fn default() -> Self {
+        Self {
+            lbl_git_badge: gtk4::Label::new(Some("GIT: N/A")),
+            combo_git_branches: gtk4::DropDown::builder().build(),
+            updating_git_branches: std::rc::Rc::new(std::cell::Cell::new(false)),
+            box_stale_banner: gtk4::Box::new(gtk4::Orientation::Horizontal, 8),
+            lbl_stale_banner: gtk4::Label::new(None),
+            btn_stale_reload: gtk4::Button::new(),
+        }
+    }
+}
+
+/// Populate the branch switcher dropdown without triggering user checkout notifications.
+pub fn populate_branch_dropdown(
+    git_widgets: &GitHeaderWidgets,
+    branches: &[String],
+    current_ctx: Option<&stakhal_core::source::GitContext>,
+) {
+    git_widgets.updating_git_branches.set(true);
+    if branches.is_empty() {
+        let model = gtk4::StringList::new(&["No Branches"]);
+        git_widgets.combo_git_branches.set_model(Some(&model));
+        git_widgets.combo_git_branches.set_selected(0);
+        git_widgets.combo_git_branches.set_sensitive(false);
+    } else {
+        let mut items: Vec<String> = branches.to_vec();
+        let active_idx = if let Some(ctx) = current_ctx {
+            if ctx.detached {
+                items.insert(0, format!("(detached @ {})", ctx.short_hash));
+                0
+            } else if let Some(ref br) = ctx.branch {
+                branches.iter().position(|b| b == br).unwrap_or(0)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
+        let model = gtk4::StringList::new(&refs);
+        git_widgets.combo_git_branches.set_model(Some(&model));
+        git_widgets
+            .combo_git_branches
+            .set_selected(active_idx as u32);
+        git_widgets.combo_git_branches.set_sensitive(true);
+    }
+    git_widgets.updating_git_branches.set(false);
+}
+
+/// Detect whether the on-disk git branch/commit changed since the project was loaded.
+/// Ignores dirty-only working-tree edits on the same branch & commit.
+pub fn has_git_context_diverged(
+    loaded: Option<&stakhal_core::source::GitContext>,
+    current: Option<&stakhal_core::source::GitContext>,
+) -> Option<String> {
+    match (loaded, current) {
+        (Some(l), Some(c))
+            if l.branch != c.branch || l.detached != c.detached || l.full_hash != c.full_hash =>
+        {
+            Some(format!(
+                "Loaded `{}` but disk is now `{}`.",
+                l.format_summary(),
+                c.format_summary()
+            ))
+        }
+        (Some(l), None) => Some(format!(
+            "Loaded `{}` but Git repository state is no longer readable on disk.",
+            l.format_summary()
+        )),
+        (None, Some(c)) => Some(format!(
+            "Project now sits inside Git repository `{}` since load.",
+            c.format_summary()
+        )),
+        _ => None,
+    }
+}
+
+/// Update visibility and message of the inline stale-project reload banner.
+pub fn apply_stale_banner_ui(git_widgets: &GitHeaderWidgets, stale_reason: Option<&str>) {
+    match stale_reason {
+        Some(reason) => {
+            git_widgets.lbl_stale_banner.set_text(&format!(
+                "Project view may be stale: {} Diagrams and pinout reflect the prior branch/commit.",
+                reason
+            ));
+            git_widgets.box_stale_banner.set_visible(true);
+        }
+        None => {
+            git_widgets.box_stale_banner.set_visible(false);
+        }
+    }
+}
+
+/// Format display label text, semantic CSS status class, and tooltip for `GitContext`.
+pub fn format_git_badge(
+    ctx: Option<&stakhal_core::source::GitContext>,
+) -> (String, &'static str, String) {
+    let Some(ctx) = ctx else {
+        return (
+            "GIT: N/A".to_string(),
+            "dim-label",
+            "Directory is not inside a Git repository".to_string(),
+        );
+    };
+
+    let ahead_behind = match (ctx.ahead, ctx.behind) {
+        (Some(a), Some(b)) if a > 0 || b > 0 => format!(" (↑{a} ↓{b})"),
+        _ => String::new(),
+    };
+    let dirty_tag = if ctx.dirty { " [dirty]" } else { "" };
+
+    if ctx.detached {
+        let text = format!(
+            "GIT: DETACHED @ {}{}{}",
+            ctx.short_hash, ahead_behind, dirty_tag
+        );
+        let tip = format!(
+            "HEAD is detached at commit {}{}\nRepo root: {}",
+            ctx.full_hash,
+            if ctx.dirty {
+                " (uncommitted changes present)"
+            } else {
+                ""
+            },
+            ctx.repo_root.display()
+        );
+        return (text, "status-error", tip);
+    }
+
+    let branch = ctx.branch.as_deref().unwrap_or("unknown");
+    let text = format!(
+        "GIT: {} @ {}{}{}",
+        branch, ctx.short_hash, ahead_behind, dirty_tag
+    );
+    let css = if ctx.dirty {
+        "status-active"
+    } else {
+        "status-ready"
+    };
+    let tip = format!(
+        "Branch: {}\nCommit: {}{}\nRepo root: {}",
+        branch,
+        ctx.full_hash,
+        if ctx.dirty {
+            " (uncommitted changes present)"
+        } else {
+            " (clean working tree)"
+        },
+        ctx.repo_root.display()
+    );
+    (text, css, tip)
+}
+
+/// Apply a `GitContext` snapshot to the header badge label.
+pub fn apply_git_badge_to_label(
+    label: &gtk4::Label,
+    ctx: Option<&stakhal_core::source::GitContext>,
+) {
+    for cls in ["status-ready", "status-active", "status-error", "dim-label"] {
+        label.remove_css_class(cls);
+    }
+    let (text, status_cls, tip) = format_git_badge(ctx);
+    label.set_text(&text);
+    label.add_css_class(status_cls);
+    label.set_tooltip_text(Some(&tip));
+}
+
 pub struct MainPanelWidgets {
     pub overview_box: gtk4::Box,
     pub btn_browse: gtk4::Button,
@@ -31,6 +210,7 @@ pub struct MainPanelWidgets {
     pub area_flash_verify: gtk4::DrawingArea,
     pub btn_clear_log: gtk4::Button,
     pub btn_serial_monitor: gtk4::Button,
+    pub git_widgets: GitHeaderWidgets,
 }
 
 pub fn build_main_panel() -> MainPanelWidgets {
@@ -194,9 +374,27 @@ pub fn build_main_panel() -> MainPanelWidgets {
     box_trace_row.append(&lbl_build_traceability);
     box_trace_row.append(&area_traceability_verify);
 
+    let lbl_git_badge = gtk4::Label::builder()
+        .label("GIT: N/A")
+        .halign(gtk4::Align::Start)
+        .css_classes(vec![
+            "caption".to_string(),
+            "data-mono".to_string(),
+            "status-chip".to_string(),
+            "implicit-badge".to_string(),
+            "dim-label".to_string(),
+        ])
+        .tooltip_text("Git branch and commit status")
+        .build();
+
+    let combo_git_branches = gtk4::DropDown::from_strings(&["No Branches"]);
+    combo_git_branches.set_sensitive(false);
+    combo_git_branches.set_cursor_from_name(Some("pointer"));
+    combo_git_branches.set_tooltip_text(Some("Switch local Git branch (requires clean tree)"));
+
     let status_bar_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(24)
+        .spacing(20)
         .margin_top(4)
         .margin_bottom(8)
         .margin_start(16)
@@ -207,6 +405,36 @@ pub fn build_main_panel() -> MainPanelWidgets {
     status_bar_box.append(&lbl_mcu_family);
     status_bar_box.append(&lbl_mcu_name);
     status_bar_box.append(&box_trace_row);
+    status_bar_box.append(&lbl_git_badge);
+    status_bar_box.append(&combo_git_branches);
+
+    let lbl_stale_banner = gtk4::Label::builder()
+        .label("Project view is stale.")
+        .halign(gtk4::Align::Start)
+        .hexpand(true)
+        .wrap(true)
+        .css_classes(vec!["caption".to_string(), "status-active".to_string()])
+        .build();
+    let btn_stale_reload = gtk4::Button::builder()
+        .label("Reload Project")
+        .css_classes(vec![
+            "stakhal-btn".to_string(),
+            "suggested-action".to_string(),
+        ])
+        .tooltip_text("Re-parse .ioc pinout and state machines from the active branch")
+        .build();
+    btn_stale_reload.set_cursor_from_name(Some("pointer"));
+    let box_stale_banner = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_bottom(8)
+        .visible(false)
+        .css_classes(vec!["card".to_string()])
+        .build();
+    box_stale_banner.append(&lbl_stale_banner);
+    box_stale_banner.append(&btn_stale_reload);
 
     let lbl_periph_header = gtk4::Label::builder()
         .label("[ PERIPHERALS ]")
@@ -316,8 +544,18 @@ pub fn build_main_panel() -> MainPanelWidgets {
         .build();
     overview_box.append(&toolbar_box);
     overview_box.append(&status_bar_box);
+    overview_box.append(&box_stale_banner);
     overview_box.append(&columns_box);
     overview_box.append(&console_panel_box);
+
+    let git_widgets = GitHeaderWidgets {
+        lbl_git_badge,
+        combo_git_branches,
+        updating_git_branches: std::rc::Rc::new(std::cell::Cell::new(false)),
+        box_stale_banner,
+        lbl_stale_banner,
+        btn_stale_reload,
+    };
 
     MainPanelWidgets {
         overview_box,
@@ -345,6 +583,7 @@ pub fn build_main_panel() -> MainPanelWidgets {
         area_flash_verify,
         btn_clear_log,
         btn_serial_monitor,
+        git_widgets,
     }
 }
 
@@ -525,5 +764,79 @@ mod tests {
         for i in 0..100 {
             assert!(calculate_stagger_delay_ms(i, 100) <= 300);
         }
+    }
+
+    #[test]
+    fn test_format_git_badge_variants() {
+        let (none_txt, none_cls, _) = format_git_badge(None);
+        assert_eq!(none_txt, "GIT: N/A");
+        assert_eq!(none_cls, "dim-label");
+
+        let clean = stakhal_core::source::GitContext {
+            repo_root: std::path::PathBuf::from("/tmp/repo"),
+            branch: Some("feat/uart5-pi-comm".to_string()),
+            detached: false,
+            short_hash: "a1b2c3d".to_string(),
+            full_hash: "a1b2c3d4e5f6".to_string(),
+            dirty: false,
+            ahead: Some(2),
+            behind: Some(1),
+        };
+        let (clean_txt, clean_cls, _) = format_git_badge(Some(&clean));
+        assert_eq!(clean_txt, "GIT: feat/uart5-pi-comm @ a1b2c3d (↑2 ↓1)");
+        assert_eq!(clean_cls, "status-ready");
+
+        let mut dirty = clean.clone();
+        dirty.dirty = true;
+        dirty.ahead = None;
+        dirty.behind = None;
+        let (dirty_txt, dirty_cls, _) = format_git_badge(Some(&dirty));
+        assert_eq!(dirty_txt, "GIT: feat/uart5-pi-comm @ a1b2c3d [dirty]");
+        assert_eq!(dirty_cls, "status-active");
+
+        let detached = stakhal_core::source::GitContext {
+            repo_root: std::path::PathBuf::from("/tmp/repo"),
+            branch: None,
+            detached: true,
+            short_hash: "deadbee".to_string(),
+            full_hash: "deadbeef1234".to_string(),
+            dirty: true,
+            ahead: None,
+            behind: None,
+        };
+        let (det_txt, det_cls, _) = format_git_badge(Some(&detached));
+        assert_eq!(det_txt, "GIT: DETACHED @ deadbee [dirty]");
+        assert_eq!(det_cls, "status-error");
+    }
+
+    #[test]
+    fn test_has_git_context_diverged() {
+        let base = stakhal_core::source::GitContext {
+            repo_root: std::path::PathBuf::from("/tmp/repo"),
+            branch: Some("main".to_string()),
+            detached: false,
+            short_hash: "1111111".to_string(),
+            full_hash: "1111111000000000".to_string(),
+            dirty: false,
+            ahead: None,
+            behind: None,
+        };
+        let mut dirty_same = base.clone();
+        dirty_same.dirty = true;
+        assert_eq!(
+            has_git_context_diverged(Some(&base), Some(&dirty_same)),
+            None
+        );
+
+        let mut other_branch = base.clone();
+        other_branch.branch = Some("feat/uart5-pi-comm".to_string());
+        assert!(has_git_context_diverged(Some(&base), Some(&other_branch)).is_some());
+
+        let mut new_commit = base.clone();
+        new_commit.short_hash = "2222222".to_string();
+        new_commit.full_hash = "2222222000000000".to_string();
+        assert!(has_git_context_diverged(Some(&base), Some(&new_commit)).is_some());
+
+        assert_eq!(has_git_context_diverged(None, None), None);
     }
 }

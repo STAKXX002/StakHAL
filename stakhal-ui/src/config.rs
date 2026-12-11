@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -12,6 +13,10 @@ pub enum ConfigValidationError {
         expected: &'static str,
     },
     InvalidProjectDir {
+        field: &'static str,
+        value: String,
+    },
+    InvalidBranch {
         field: &'static str,
         value: String,
     },
@@ -36,17 +41,44 @@ impl fmt::Display for ConfigValidationError {
                     "invalid value for field '{field}': project directory does not exist '{value}'"
                 )
             }
+            ConfigValidationError::InvalidBranch { field, value } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': invalid git branch name '{value}'"
+                )
+            }
         }
     }
 }
 
 impl Error for ConfigValidationError {}
 
+fn is_valid_branch_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.starts_with('.')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.ends_with(".lock")
+        || name.contains("..")
+        || name.contains("@{")
+        || name.contains("//")
+    {
+        return false;
+    }
+    !name.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct AppConfig {
     pub project_dir: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_branches: BTreeMap<String, String>,
 }
 
 impl AppConfig {
@@ -58,6 +90,20 @@ impl AppConfig {
                     field: "target",
                     value: tgt.clone(),
                     expected: "AA_NS_STM, AA_NS_STM32",
+                });
+            }
+        }
+        for (dir, branch) in &self.project_branches {
+            if dir.trim().is_empty() {
+                return Err(ConfigValidationError::InvalidProjectDir {
+                    field: "project_branches",
+                    value: dir.clone(),
+                });
+            }
+            if !is_valid_branch_name(branch) {
+                return Err(ConfigValidationError::InvalidBranch {
+                    field: "project_branches",
+                    value: branch.clone(),
                 });
             }
         }
@@ -158,10 +204,35 @@ pub fn save_app_config(dir: &str) {
 
 pub fn save_app_config_with_target(dir: &str, target: Option<String>) {
     if let Some(config_path) = get_config_file_path() {
-        let config = AppConfig {
-            project_dir: Some(dir.to_string()),
-            target,
+        let mut config = if config_path.exists() {
+            read_validated_config(&config_path).unwrap_or_default()
+        } else {
+            AppConfig::default()
         };
+        config.project_dir = Some(dir.to_string());
+        if target.is_some() {
+            config.target = target;
+        }
+        write_config_to_path(&config_path, &config);
+    }
+}
+
+/// Record the active git branch for `dir` in `AppConfig.project_branches` if valid.
+pub fn save_project_branch(dir: &str, branch: &str) {
+    let dir_trimmed = dir.trim();
+    let branch_trimmed = branch.trim();
+    if dir_trimmed.is_empty() || !is_valid_branch_name(branch_trimmed) {
+        return;
+    }
+    if let Some(config_path) = get_config_file_path() {
+        let mut config = if config_path.exists() {
+            read_validated_config(&config_path).unwrap_or_default()
+        } else {
+            AppConfig::default()
+        };
+        config
+            .project_branches
+            .insert(dir_trimmed.to_string(), branch_trimmed.to_string());
         write_config_to_path(&config_path, &config);
     }
 }
@@ -175,6 +246,7 @@ mod tests {
         let mut config = AppConfig {
             project_dir: Some("/tmp/project".to_string()),
             target: Some("AA_NS_STM".to_string()),
+            ..Default::default()
         };
         assert!(config.validate().is_ok());
 
@@ -190,6 +262,7 @@ mod tests {
         let config = AppConfig {
             project_dir: Some("/tmp/project".to_string()),
             target: Some("NON_EXISTENT_TARGET".to_string()),
+            ..Default::default()
         };
         let err = config.validate().unwrap_err();
         match err {
@@ -209,6 +282,7 @@ mod tests {
         let config = AppConfig {
             project_dir: Some("/path/to/firmware".to_string()),
             target: Some("AA_NS_STM32".to_string()),
+            ..Default::default()
         };
         let json = serde_json::to_string(&config).unwrap();
         let decoded: AppConfig = serde_json::from_str(&json).unwrap();
@@ -220,6 +294,7 @@ mod tests {
         let config = AppConfig {
             project_dir: Some("/path/to/project".to_string()),
             target: Some("AA_NS_STM32".to_string()),
+            ..Default::default()
         };
         let serialized = serde_json::to_string(&config).unwrap();
         assert!(
@@ -240,6 +315,7 @@ mod tests {
         let config = AppConfig {
             project_dir: Some("/path/to/project".to_string()),
             target: Some("AA_NS_STM32".to_string()),
+            ..Default::default()
         };
         let serialized = serde_json::to_string_pretty(&config).unwrap();
         let lower = serialized.to_ascii_lowercase();
@@ -348,6 +424,7 @@ mod tests {
         let legacy_cfg = AppConfig {
             project_dir: Some("/legacy/project".to_string()),
             target: Some("AA_NS_STM32".to_string()),
+            ..Default::default()
         };
         fs::write(
             &legacy_path,
@@ -387,6 +464,7 @@ mod tests {
         let legacy_cfg = AppConfig {
             project_dir: Some("/legacy/project".to_string()),
             target: Some("AA_NS_STM".to_string()),
+            ..Default::default()
         };
         fs::write(
             &legacy_path,
@@ -399,6 +477,7 @@ mod tests {
         let xdg_cfg = AppConfig {
             project_dir: Some("/xdg/project".to_string()),
             target: Some("AA_NS_STM32".to_string()),
+            ..Default::default()
         };
         fs::write(&xdg_path, serde_json::to_string_pretty(&xdg_cfg).unwrap()).unwrap();
 
@@ -418,6 +497,7 @@ mod tests {
         let invalid_cfg = AppConfig {
             project_dir: Some("/some/project".to_string()),
             target: Some("BOGUS_TARGET".to_string()),
+            ..Default::default()
         };
         fs::write(
             &xdg_path,
@@ -455,5 +535,48 @@ mod tests {
             "unexpected warning: {msg}"
         );
         assert!(msg.contains("Using defaults"), "unexpected warning: {msg}");
+    }
+
+    #[test]
+    fn test_app_config_legacy_json_compatibility_and_branch_validation() {
+        // Legacy last_project.json without project_branches must still parse and validate
+        let legacy_json = r#"{"project_dir": "/tmp/aa_ns", "target": "AA_NS_STM32"}"#;
+        let parsed: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.project_dir.as_deref(), Some("/tmp/aa_ns"));
+        assert!(parsed.project_branches.is_empty());
+        assert!(parsed.validate().is_ok());
+
+        // Invalid branch names fail validation cleanly naming 'project_branches'
+        for bad_branch in ["", "feat bad", "a..b", "-rf", "foo.lock"] {
+            let mut cfg = AppConfig::default();
+            cfg.project_branches
+                .insert("/tmp/repo".to_string(), bad_branch.to_string());
+            let err = cfg.validate().unwrap_err();
+            assert!(matches!(
+                err,
+                ConfigValidationError::InvalidBranch {
+                    field: "project_branches",
+                    ..
+                }
+            ));
+            assert!(err.to_string().contains("field 'project_branches'"));
+        }
+
+        // Valid branch saves alongside project_dir
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = TestTempDir::new("cfg_branch_persist");
+        let xdg_dir = tmp.path().join("xdg");
+        let _xdg = EnvVarGuard::set("XDG_CONFIG_HOME", Some(&xdg_dir));
+        save_app_config("/tmp/repo_a");
+        save_project_branch("/tmp/repo_a", "feat/uart5-pi-comm");
+        let loaded = load_app_config();
+        assert_eq!(loaded.project_dir.as_deref(), Some("/tmp/repo_a"));
+        assert_eq!(
+            loaded
+                .project_branches
+                .get("/tmp/repo_a")
+                .map(String::as_str),
+            Some("feat/uart5-pi-comm")
+        );
     }
 }
