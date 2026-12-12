@@ -1,8 +1,10 @@
+pub mod banner;
 pub mod plans;
 pub mod stm32;
 pub mod traits;
 pub mod validate;
 
+pub use banner::{classify_banner, classify_banner_with_prefixes, BannerKind};
 pub use plans::{
     BannerSpec, BuildPlan, CommandSpec, FlashPlan, GpioAction, LogicalLine, Parity, Step,
 };
