@@ -1,4 +1,6 @@
-use crate::adapter::plans::{BannerSpec, BuildPlan, CommandSpec, FlashPlan, Step};
+use crate::adapter::plans::{
+    BannerSpec, BuildPlan, CommandSpec, FlashPlan, GpioAction, LogicalLine, Parity, Step,
+};
 use crate::adapter::traits::{
     AdapterError, AdapterProfile, Confidence, DetectionResult, HardwareModel, ProjectAdapter,
 };
@@ -433,6 +435,94 @@ impl ProjectAdapter for Stm32CubeAdapter {
         profile: &AdapterProfile,
         artifact: &Path,
     ) -> FlashPlan {
+        let method = profile
+            .flash_method
+            .as_deref()
+            .unwrap_or("swd")
+            .trim()
+            .to_ascii_lowercase();
+
+        if method == "uart-bootloader" {
+            let baud = profile.serial_baud.unwrap_or(115_200);
+            let port = profile
+                .serial_port
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("/dev/ttyAMA0");
+            let banner = self.banner_spec();
+            let pattern = profile
+                .banner_pattern
+                .clone()
+                .unwrap_or_else(|| banner.pattern.clone());
+            let timeout_ms = profile
+                .banner_timeout_ms
+                .unwrap_or(banner.default_timeout_ms);
+
+            return FlashPlan {
+                steps: vec![
+                    Step::Gpio {
+                        line: LogicalLine::Boot0,
+                        action: GpioAction::DriveHigh,
+                    },
+                    Step::Gpio {
+                        line: LogicalLine::Nrst,
+                        action: GpioAction::DriveLow,
+                    },
+                    Step::Delay { ms: 50 },
+                    Step::Gpio {
+                        line: LogicalLine::Nrst,
+                        action: GpioAction::ReleaseInput,
+                    },
+                    Step::Delay { ms: 100 },
+                    Step::Command(CommandSpec::new(
+                        "stm32flash",
+                        vec![
+                            "-b".to_string(),
+                            baud.to_string(),
+                            "-w".to_string(),
+                            artifact.display().to_string(),
+                            "-v".to_string(),
+                            port.to_string(),
+                        ],
+                        project_dir,
+                    )),
+                    Step::Gpio {
+                        line: LogicalLine::Boot0,
+                        action: GpioAction::DriveLow,
+                    },
+                    Step::Gpio {
+                        line: LogicalLine::Nrst,
+                        action: GpioAction::DriveLow,
+                    },
+                    Step::Delay { ms: 50 },
+                    Step::Gpio {
+                        line: LogicalLine::Nrst,
+                        action: GpioAction::ReleaseInput,
+                    },
+                    Step::SerialConfig {
+                        baud: 115_200,
+                        data_bits: 8,
+                        parity: Parity::None,
+                        stop_bits: 1,
+                    },
+                    Step::ExpectSerial {
+                        pattern,
+                        timeout_ms,
+                    },
+                ],
+                cleanup: vec![
+                    Step::Gpio {
+                        line: LogicalLine::Boot0,
+                        action: GpioAction::DriveLow,
+                    },
+                    Step::Gpio {
+                        line: LogicalLine::Nrst,
+                        action: GpioAction::ReleaseInput,
+                    },
+                ],
+            };
+        }
+
         let mut args = Vec::new();
         if let Some(ref serial) = profile.probe_serial {
             if !serial.is_empty() {
