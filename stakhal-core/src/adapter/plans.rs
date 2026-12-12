@@ -86,3 +86,76 @@ impl BannerSpec {
         }
     }
 }
+
+/// Serial framing parity mode for `Step::SerialConfig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Parity {
+    None,
+    Even,
+    Odd,
+}
+
+/// Logical control signal controlled during target programming or reset sequences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LogicalLine {
+    Boot0,
+    Nrst,
+    MotorPower,
+}
+
+/// Action driven on a `LogicalLine`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GpioAction {
+    DriveHigh,
+    DriveLow,
+    ReleaseInput,
+}
+
+/// Single pure-data step inside a `FlashPlan`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Command(CommandSpec),
+    Gpio {
+        line: LogicalLine,
+        action: GpioAction,
+    },
+    Delay {
+        ms: u32,
+    },
+    SerialConfig {
+        baud: u32,
+        data_bits: u8,
+        parity: Parity,
+        stop_bits: u8,
+    },
+    SerialSend {
+        text: String,
+    },
+    ExpectSerial {
+        pattern: String,
+        timeout_ms: u32,
+    },
+}
+
+/// Ordered pure-data plan describing how to flash firmware and safely restore target lines.
+///
+/// Executors MUST always run `cleanup` even when `steps` fails or is aborted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FlashPlan {
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub cleanup: Vec<Step>,
+}
+
+impl FlashPlan {
+    /// Return `true` when every step in `steps` and `cleanup` is a host `Step::Command`.
+    pub fn is_command_only(&self) -> bool {
+        !self.steps.is_empty()
+            && self
+                .steps
+                .iter()
+                .chain(self.cleanup.iter())
+                .all(|s| matches!(s, Step::Command(_)))
+    }
+}
