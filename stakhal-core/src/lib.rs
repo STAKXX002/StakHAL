@@ -1,3 +1,4 @@
+pub mod adapter;
 pub mod graph;
 pub mod ioc;
 pub mod ir;
