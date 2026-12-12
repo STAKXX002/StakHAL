@@ -2,6 +2,8 @@ use crate::adapter::plans::{BannerSpec, BuildPlan, FlashPlan};
 use crate::adapter::traits::{
     AdapterError, AdapterProfile, Confidence, DetectionResult, HardwareModel, ProjectAdapter,
 };
+use crate::ioc::discovery::discover_project_files;
+use crate::ir::schema::load_project;
 use crate::target::{detect_target_from_project_dir, Target};
 use std::fs;
 use std::path::Path;
@@ -121,10 +123,16 @@ impl ProjectAdapter for Stm32CubeAdapter {
         None
     }
 
-    fn load_hardware_model(&self, _project_dir: &Path) -> Result<HardwareModel, AdapterError> {
-        Err(AdapterError::Message(
-            "hardware model loading not yet implemented".to_string(),
-        ))
+    fn load_hardware_model(&self, project_dir: &Path) -> Result<HardwareModel, AdapterError> {
+        let (ioc_path, main_c_path) = discover_project_files(project_dir)?;
+        let project = load_project(&ioc_path, &main_c_path)?;
+        Ok(HardwareModel {
+            adapter_id: Self::ID.to_string(),
+            display_name: Self::DISPLAY_NAME.to_string(),
+            ioc_path: Some(ioc_path),
+            main_c_path: Some(main_c_path),
+            project,
+        })
     }
 
     fn build_plan(&self, _project_dir: &Path, _profile: &AdapterProfile) -> BuildPlan {
