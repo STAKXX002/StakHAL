@@ -1,0 +1,47 @@
+{
+  "makefile_build": {
+    "program": "make",
+    "args": ["-j{JOBS}"],
+    "cwd": "{PROJECT_DIR}"
+  },
+  "cmake_preset_configure": {
+    "program": "cmake",
+    "args": ["--preset", "Debug"],
+    "cwd": "{PROJECT_DIR}"
+  },
+  "cmake_preset_build": {
+    "program": "cmake",
+    "args": ["--build", "build/Debug"],
+    "cwd": "{PROJECT_DIR}"
+  },
+  "cmake_plain_configure": {
+    "program": "cmake",
+    "args": ["-B", "{PROJECT_DIR}/build"],
+    "cwd": "{PROJECT_DIR}"
+  },
+  "cmake_plain_build": {
+    "program": "cmake",
+    "args": ["--build", "build"],
+    "cwd": "{PROJECT_DIR}"
+  },
+  "ninja_build": {
+    "program": "ninja",
+    "args": ["-C", "{PROJECT_DIR}/build"],
+    "cwd": "{PROJECT_DIR}"
+  },
+  "swd_flash_default": {
+    "program": "st-flash",
+    "args": ["--reset", "write", "{ARTIFACT}", "0x08000000"]
+  },
+  "swd_flash_with_serial": {
+    "program": "st-flash",
+    "args": [
+      "--serial",
+      "003800333433510937363934",
+      "--reset",
+      "write",
+      "{ARTIFACT}",
+      "0x08000000"
+    ]
+  }
+}
