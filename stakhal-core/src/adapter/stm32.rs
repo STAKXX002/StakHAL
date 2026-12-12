@@ -1,4 +1,4 @@
-use crate::adapter::plans::{BannerSpec, BuildPlan, FlashPlan};
+use crate::adapter::plans::{BannerSpec, BuildPlan, CommandSpec, FlashPlan, Step};
 use crate::adapter::traits::{
     AdapterError, AdapterProfile, Confidence, DetectionResult, HardwareModel, ProjectAdapter,
 };
@@ -6,7 +6,29 @@ use crate::ioc::discovery::discover_project_files;
 use crate::ir::schema::load_project;
 use crate::target::{detect_target_from_project_dir, Target};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Base flash address for STM32 internal flash memory over SWD (`st-flash`).
+pub const STM32_FLASH_BASE_ADDR: &str = "0x08000000";
+
+/// Detected STM32 build system metadata for UI/toolchain consumption without duplicating parser code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stm32BuildSystem {
+    Makefile {
+        makefile_path: PathBuf,
+        target: Option<String>,
+        build_dir: PathBuf,
+    },
+    CMake {
+        cmake_file: PathBuf,
+        build_dir: PathBuf,
+        target: Option<String>,
+    },
+    Ninja {
+        ninja_file: PathBuf,
+        build_dir: PathBuf,
+    },
+}
 
 /// STM32CubeMX project adapter wrapping existing target detection, `.ioc` parsing,
 /// and Make/CMake/Ninja + SWD (`st-flash`) / UART ROM bootloader (`stm32flash`) plans.
@@ -16,6 +38,186 @@ pub struct Stm32CubeAdapter;
 impl Stm32CubeAdapter {
     pub const ID: &'static str = "stm32-cube";
     pub const DISPLAY_NAME: &'static str = "STM32CubeMX Firmware";
+
+    /// Parse `TARGET` and `BUILD_DIR` variables from a CubeMX-generated Makefile.
+    pub fn parse_makefile_variables(makefile_content: &str) -> (Option<String>, String) {
+        let mut target = None;
+        let mut build_dir = None;
+
+        for line in makefile_content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            let content = if let Some(idx) = trimmed.find('#') {
+                &trimmed[..idx]
+            } else {
+                trimmed
+            };
+
+            if let Some((key, val)) = content.split_once('=') {
+                let key = key.trim();
+                let val = val.trim();
+                if key == "TARGET" && !val.is_empty() && target.is_none() {
+                    target = Some(val.to_string());
+                } else if key == "BUILD_DIR" && !val.is_empty() && build_dir.is_none() {
+                    build_dir = Some(val.to_string());
+                }
+            }
+        }
+
+        let resolved_build_dir = build_dir.unwrap_or_else(|| "build".to_string());
+        (target, resolved_build_dir)
+    }
+
+    /// Parse target name from a `CMakeLists.txt` file.
+    pub fn parse_cmake_target_name(cmake_file: &Path) -> Option<String> {
+        let content = fs::read_to_string(cmake_file).ok()?;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("set(") {
+                let inner = rest.trim_end_matches(')').trim();
+                let mut parts = inner.split_whitespace();
+                if let (Some(var), Some(val)) = (parts.next(), parts.next()) {
+                    if var == "CMAKE_PROJECT_NAME" {
+                        return Some(val.trim_matches('"').to_string());
+                    }
+                }
+            }
+            if let Some(rest) = trimmed.strip_prefix("project(") {
+                let inner = rest.trim_end_matches(')').trim();
+                if let Some(proj_name) = inner.split_whitespace().next() {
+                    let name = proj_name.trim_matches('"');
+                    if !name.starts_with('$') && !name.is_empty() {
+                        return Some(name.to_string());
+                    }
+                }
+            }
+            if let Some(rest) = trimmed.strip_prefix("add_executable(") {
+                let inner = rest.trim_end_matches(')').trim();
+                if let Some(exe_name) = inner.split_whitespace().next() {
+                    let name = exe_name.trim_matches('"');
+                    if !name.starts_with('$') && !name.is_empty() {
+                        return Some(name.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolve the configured or preset build directory for CMake.
+    pub fn resolve_cmake_build_dir(project_dir: &Path) -> PathBuf {
+        let candidates = [
+            project_dir.join("build").join("Debug"),
+            project_dir.join("build").join("Release"),
+            project_dir.join("build"),
+            project_dir.join("cmake-build-debug"),
+            project_dir.join("cmake-build-release"),
+        ];
+
+        for c in &candidates {
+            if c.join("build.ninja").is_file() || c.join("CMakeCache.txt").is_file() {
+                return c.clone();
+            }
+        }
+
+        if project_dir.join("build").is_dir() {
+            if project_dir.join("build").join("Debug").is_dir() {
+                return project_dir.join("build").join("Debug");
+            }
+            return project_dir.join("build");
+        }
+
+        if project_dir.join("CMakePresets.json").is_file() {
+            return project_dir.join("build").join("Debug");
+        }
+
+        project_dir.join("build")
+    }
+
+    /// Detect the active build system inside an STM32 project directory.
+    pub fn detect_build_system(project_dir: &Path) -> Option<Stm32BuildSystem> {
+        if !project_dir.is_dir() {
+            return None;
+        }
+
+        let makefile_candidate = if project_dir.join("Makefile").is_file() {
+            Some(project_dir.join("Makefile"))
+        } else if project_dir.join("makefile").is_file() {
+            Some(project_dir.join("makefile"))
+        } else {
+            None
+        };
+
+        if let Some(makefile_path) = makefile_candidate {
+            let (target, build_dir_name) = if let Ok(content) = fs::read_to_string(&makefile_path) {
+                Self::parse_makefile_variables(&content)
+            } else {
+                (None, "build".to_string())
+            };
+            return Some(Stm32BuildSystem::Makefile {
+                makefile_path,
+                target,
+                build_dir: project_dir.join(build_dir_name),
+            });
+        }
+
+        let cmake_file = project_dir.join("CMakeLists.txt");
+        if cmake_file.is_file() {
+            let target = Self::parse_cmake_target_name(&cmake_file);
+            let build_dir = Self::resolve_cmake_build_dir(project_dir);
+            return Some(Stm32BuildSystem::CMake {
+                cmake_file,
+                build_dir,
+                target,
+            });
+        }
+
+        let root_ninja = project_dir.join("build.ninja");
+        if root_ninja.is_file() {
+            return Some(Stm32BuildSystem::Ninja {
+                ninja_file: root_ninja,
+                build_dir: project_dir.to_path_buf(),
+            });
+        }
+
+        let build_ninja = project_dir.join("build").join("build.ninja");
+        if build_ninja.is_file() {
+            return Some(Stm32BuildSystem::Ninja {
+                ninja_file: build_ninja,
+                build_dir: project_dir.join("build"),
+            });
+        }
+
+        None
+    }
+}
+
+fn format_artifact_patterns(
+    build_dir: &Path,
+    project_dir: &Path,
+    target: Option<&str>,
+) -> Vec<String> {
+    let rel_prefix = build_dir
+        .strip_prefix(project_dir)
+        .ok()
+        .map(|p| p.display().to_string())
+        .filter(|s| !s.is_empty());
+
+    let join_pat = |file: &str| match &rel_prefix {
+        Some(dir) => format!("{dir}/{file}"),
+        None => file.to_string(),
+    };
+
+    if let Some(t) = target {
+        vec![join_pat(&format!("{t}.bin")), join_pat(&format!("{t}.elf"))]
+    } else {
+        vec![join_pat("*.bin"), join_pat("*.elf")]
+    }
 }
 
 impl ProjectAdapter for Stm32CubeAdapter {
@@ -102,7 +304,6 @@ impl ProjectAdapter for Stm32CubeAdapter {
             });
         }
 
-        // Weak signal: standalone Makefile or CMakeLists.txt referencing STM32 / arm-none-eabi
         for candidate in ["CMakeLists.txt", "Makefile", "makefile"] {
             let p = project_dir.join(candidate);
             if let Ok(content) = fs::read_to_string(&p) {
@@ -135,17 +336,123 @@ impl ProjectAdapter for Stm32CubeAdapter {
         })
     }
 
-    fn build_plan(&self, _project_dir: &Path, _profile: &AdapterProfile) -> BuildPlan {
-        BuildPlan::default()
+    fn build_plan(&self, project_dir: &Path, profile: &AdapterProfile) -> BuildPlan {
+        let Some(build_sys) = Self::detect_build_system(project_dir) else {
+            return BuildPlan::default();
+        };
+
+        match build_sys {
+            Stm32BuildSystem::Makefile {
+                target, build_dir, ..
+            } => {
+                let jobs = profile.jobs.unwrap_or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1)
+                });
+                let artifact_patterns =
+                    format_artifact_patterns(&build_dir, project_dir, target.as_deref());
+                BuildPlan {
+                    configure_commands: Vec::new(),
+                    commands: vec![CommandSpec::new(
+                        "make",
+                        vec![format!("-j{jobs}")],
+                        project_dir,
+                    )],
+                    artifact_patterns,
+                    build_dir: Some(build_dir),
+                    target_name: target,
+                    build_system_name: Some("Makefile".to_string()),
+                }
+            }
+            Stm32BuildSystem::CMake {
+                build_dir, target, ..
+            } => {
+                let mut configure_commands = Vec::new();
+                if project_dir.join("CMakeLists.txt").is_file()
+                    && !build_dir.join("build.ninja").is_file()
+                    && !build_dir.join("CMakeCache.txt").is_file()
+                {
+                    if project_dir.join("CMakePresets.json").is_file() {
+                        configure_commands.push(CommandSpec::new(
+                            "cmake",
+                            vec!["--preset".to_string(), "Debug".to_string()],
+                            project_dir,
+                        ));
+                    } else {
+                        configure_commands.push(CommandSpec::new(
+                            "cmake",
+                            vec!["-B".to_string(), build_dir.display().to_string()],
+                            project_dir,
+                        ));
+                    }
+                }
+
+                let rel_or_abs = if let Ok(rel) = build_dir.strip_prefix(project_dir) {
+                    rel.to_path_buf()
+                } else {
+                    build_dir.clone()
+                };
+                let artifact_patterns =
+                    format_artifact_patterns(&build_dir, project_dir, target.as_deref());
+
+                BuildPlan {
+                    configure_commands,
+                    commands: vec![CommandSpec::new(
+                        "cmake",
+                        vec!["--build".to_string(), rel_or_abs.display().to_string()],
+                        project_dir,
+                    )],
+                    artifact_patterns,
+                    build_dir: Some(build_dir),
+                    target_name: target,
+                    build_system_name: Some("CMake".to_string()),
+                }
+            }
+            Stm32BuildSystem::Ninja { build_dir, .. } => {
+                let artifact_patterns = format_artifact_patterns(&build_dir, project_dir, None);
+                BuildPlan {
+                    configure_commands: Vec::new(),
+                    commands: vec![CommandSpec::new(
+                        "ninja",
+                        vec!["-C".to_string(), build_dir.display().to_string()],
+                        project_dir,
+                    )],
+                    artifact_patterns,
+                    build_dir: Some(build_dir),
+                    target_name: None,
+                    build_system_name: Some("Ninja".to_string()),
+                }
+            }
+        }
     }
 
     fn flash_plan(
         &self,
-        _project_dir: &Path,
-        _profile: &AdapterProfile,
-        _artifact: &Path,
+        project_dir: &Path,
+        profile: &AdapterProfile,
+        artifact: &Path,
     ) -> FlashPlan {
-        FlashPlan::default()
+        let mut args = Vec::new();
+        if let Some(ref serial) = profile.probe_serial {
+            if !serial.is_empty() {
+                args.push("--serial".to_string());
+                args.push(serial.clone());
+            }
+        }
+        args.push("--reset".to_string());
+        args.push("write".to_string());
+        args.push(artifact.display().to_string());
+        args.push(STM32_FLASH_BASE_ADDR.to_string());
+
+        FlashPlan {
+            steps: vec![Step::Command(CommandSpec::new(
+                "st-flash",
+                args,
+                project_dir,
+            ))],
+            cleanup: Vec::new(),
+        }
     }
 
     fn banner_spec(&self) -> BannerSpec {
