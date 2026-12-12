@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use stakhal_core::adapter::{
-    validate_flash_plan, AdapterProfile, Confidence, ProjectAdapter, Step, Stm32CubeAdapter,
+    validate_flash_plan, AdapterProfile, Confidence, GpioAction, LogicalLine, Parity,
+    ProjectAdapter, Step, Stm32CubeAdapter,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -236,4 +237,121 @@ fn swd_build_and_flash_plans_equal_captured_golden_commands() {
         }
         other => panic!("expected Command step, got {:?}", other),
     }
+}
+
+#[test]
+fn uart_bootloader_flash_plan_validates_and_matches_sequence() {
+    let adapter = Stm32CubeAdapter;
+    let proj_dir = PathBuf::from("/tmp/stm32_proj");
+    let artifact = PathBuf::from("/tmp/stm32_proj/build/Debug/AA_STM.bin");
+    let profile = AdapterProfile {
+        flash_method: Some("uart-bootloader".to_string()),
+        serial_port: Some("/dev/ttyAMA0".to_string()),
+        serial_baud: Some(230_400),
+        banner_timeout_ms: Some(8_000),
+        ..Default::default()
+    };
+
+    let plan = adapter.flash_plan(&proj_dir, &profile, &artifact);
+    validate_flash_plan(&plan).expect("uart-bootloader plan must pass validate_flash_plan");
+
+    assert_eq!(plan.steps.len(), 12);
+    assert_eq!(
+        plan.steps[0],
+        Step::Gpio {
+            line: LogicalLine::Boot0,
+            action: GpioAction::DriveHigh,
+        }
+    );
+    assert_eq!(
+        plan.steps[1],
+        Step::Gpio {
+            line: LogicalLine::Nrst,
+            action: GpioAction::DriveLow,
+        }
+    );
+    assert_eq!(plan.steps[2], Step::Delay { ms: 50 });
+    assert_eq!(
+        plan.steps[3],
+        Step::Gpio {
+            line: LogicalLine::Nrst,
+            action: GpioAction::ReleaseInput,
+        }
+    );
+    assert_eq!(plan.steps[4], Step::Delay { ms: 100 });
+
+    match &plan.steps[5] {
+        Step::Command(cmd) => {
+            assert_eq!(cmd.program, "stm32flash");
+            assert!(
+                !cmd.args.iter().any(|a| a == "-i"),
+                "stm32flash must NOT use fragile sysfs -i GPIO option"
+            );
+            assert_eq!(
+                cmd.args,
+                vec![
+                    "-b",
+                    "230400",
+                    "-w",
+                    "/tmp/stm32_proj/build/Debug/AA_STM.bin",
+                    "-v",
+                    "/dev/ttyAMA0",
+                ]
+            );
+        }
+        other => panic!("expected stm32flash Command step, got {:?}", other),
+    }
+
+    assert_eq!(
+        plan.steps[6],
+        Step::Gpio {
+            line: LogicalLine::Boot0,
+            action: GpioAction::DriveLow,
+        }
+    );
+    assert_eq!(
+        plan.steps[7],
+        Step::Gpio {
+            line: LogicalLine::Nrst,
+            action: GpioAction::DriveLow,
+        }
+    );
+    assert_eq!(plan.steps[8], Step::Delay { ms: 50 });
+    assert_eq!(
+        plan.steps[9],
+        Step::Gpio {
+            line: LogicalLine::Nrst,
+            action: GpioAction::ReleaseInput,
+        }
+    );
+    assert_eq!(
+        plan.steps[10],
+        Step::SerialConfig {
+            baud: 115_200,
+            data_bits: 8,
+            parity: Parity::None,
+            stop_bits: 1,
+        }
+    );
+    assert_eq!(
+        plan.steps[11],
+        Step::ExpectSerial {
+            pattern: adapter.banner_spec().pattern,
+            timeout_ms: 8_000,
+        }
+    );
+
+    assert_eq!(
+        plan.cleanup,
+        vec![
+            Step::Gpio {
+                line: LogicalLine::Boot0,
+                action: GpioAction::DriveLow,
+            },
+            Step::Gpio {
+                line: LogicalLine::Nrst,
+                action: GpioAction::ReleaseInput,
+            },
+        ]
+    );
 }
