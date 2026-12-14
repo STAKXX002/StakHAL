@@ -1,5 +1,9 @@
+use crate::adapter::registry::AdapterRegistry;
+use crate::adapter::validate::validate_regex_pattern;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -103,6 +107,283 @@ pub struct ProjectManifest {
 pub struct ParsedManifest {
     pub manifest: ProjectManifest,
     pub warnings: Vec<String>,
+}
+
+/// Typed validation errors for `stakhal.toml` in the style of `ConfigValidationError`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestValidationError {
+    EmptyProgram {
+        field: String,
+    },
+    NonexistentAbsolutePath {
+        field: String,
+        value: String,
+    },
+    InvalidRegex {
+        field: String,
+        value: String,
+        reason: String,
+    },
+    UnknownAdapter {
+        field: &'static str,
+        value: String,
+        expected: Vec<String>,
+    },
+    InvalidFlashMethod {
+        field: &'static str,
+        value: String,
+    },
+    ZeroTimeout {
+        field: &'static str,
+    },
+    MissingUartBootloaderField {
+        field: &'static str,
+    },
+    DuplicateGpioLine {
+        field: &'static str,
+        line_offset: u32,
+    },
+}
+
+impl fmt::Display for ManifestValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ManifestValidationError::EmptyProgram { field } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': command program must not be empty"
+                )
+            }
+            ManifestValidationError::NonexistentAbsolutePath { field, value } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': absolute path does not exist '{value}'"
+                )
+            }
+            ManifestValidationError::InvalidRegex {
+                field,
+                value,
+                reason,
+            } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': regex '{value}' does not compile ({reason})"
+                )
+            }
+            ManifestValidationError::UnknownAdapter {
+                field,
+                value,
+                expected,
+            } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': unknown adapter '{value}', expected one of {}",
+                    expected.join(", ")
+                )
+            }
+            ManifestValidationError::InvalidFlashMethod { field, value } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': unsupported flash method '{value}', expected 'swd' or 'uart-bootloader'"
+                )
+            }
+            ManifestValidationError::ZeroTimeout { field } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': timeout_ms must be greater than 0"
+                )
+            }
+            ManifestValidationError::MissingUartBootloaderField { field } => {
+                write!(
+                    f,
+                    "missing required field '{field}' for flash.method 'uart-bootloader'"
+                )
+            }
+            ManifestValidationError::DuplicateGpioLine { field, line_offset } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': GPIO line offset {line_offset} duplicates another assigned pin"
+                )
+            }
+        }
+    }
+}
+
+impl Error for ManifestValidationError {}
+
+fn check_absolute_glob_or_path(field: &str, raw: &str) -> Result<(), ManifestValidationError> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Ok(());
+    }
+    let has_glob = raw.contains('*') || raw.contains('?') || raw.contains('[');
+    if has_glob {
+        let prefix_str = raw.split(['*', '?', '[']).next().unwrap_or(raw);
+        let check_path = if prefix_str.ends_with('/') {
+            Path::new(prefix_str)
+        } else {
+            Path::new(prefix_str)
+                .parent()
+                .unwrap_or_else(|| Path::new(prefix_str))
+        };
+        if !check_path.exists() {
+            return Err(ManifestValidationError::NonexistentAbsolutePath {
+                field: field.to_string(),
+                value: raw.to_string(),
+            });
+        }
+    } else if !path.exists() {
+        return Err(ManifestValidationError::NonexistentAbsolutePath {
+            field: field.to_string(),
+            value: raw.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_command_list(
+    section: &str,
+    commands: &[ManifestCommand],
+) -> Result<(), ManifestValidationError> {
+    for (idx, cmd) in commands.iter().enumerate() {
+        let prog_field = format!("{section}.commands[{idx}].program");
+        if cmd.program.trim().is_empty() {
+            return Err(ManifestValidationError::EmptyProgram { field: prog_field });
+        }
+        let prog_path = Path::new(&cmd.program);
+        if prog_path.is_absolute() && !prog_path.exists() {
+            return Err(ManifestValidationError::NonexistentAbsolutePath {
+                field: prog_field,
+                value: cmd.program.clone(),
+            });
+        }
+        if let Some(ref cwd) = cmd.cwd {
+            if cwd.is_absolute() && !cwd.exists() {
+                return Err(ManifestValidationError::NonexistentAbsolutePath {
+                    field: format!("{section}.commands[{idx}].cwd"),
+                    value: cwd.display().to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+impl ProjectManifest {
+    /// Validate manifest fields against the built-in `AdapterRegistry`.
+    pub fn validate(&self) -> Result<(), ManifestValidationError> {
+        self.validate_with_registry(&AdapterRegistry::with_builtins())
+    }
+
+    /// Validate manifest fields against a provided `AdapterRegistry`.
+    pub fn validate_with_registry(
+        &self,
+        registry: &AdapterRegistry,
+    ) -> Result<(), ManifestValidationError> {
+        if let Some(ref adapter_id) = self.adapter {
+            let trimmed = adapter_id.trim();
+            if trimmed.is_empty() || registry.get(trimmed).is_none() {
+                return Err(ManifestValidationError::UnknownAdapter {
+                    field: "adapter",
+                    value: adapter_id.clone(),
+                    expected: registry
+                        .registered_ids()
+                        .into_iter()
+                        .map(str::to_string)
+                        .collect(),
+                });
+            }
+        }
+
+        validate_command_list("build", &self.build.commands)?;
+        validate_command_list("flash", &self.flash.commands)?;
+
+        if let Some(ref header_path) = self.header_path {
+            let p = Path::new(header_path);
+            if p.is_absolute() && !p.exists() {
+                return Err(ManifestValidationError::NonexistentAbsolutePath {
+                    field: "header_path".to_string(),
+                    value: header_path.clone(),
+                });
+            }
+        }
+
+        if let Some(ref g) = self.artifact_glob {
+            check_absolute_glob_or_path("artifact_glob", g)?;
+        }
+        if let Some(ref g) = self.build.artifact_glob {
+            check_absolute_glob_or_path("build.artifact_glob", g)?;
+        }
+        if let Some(ref g) = self.flash.artifact_glob {
+            check_absolute_glob_or_path("flash.artifact_glob", g)?;
+        }
+
+        if let Some(ref pattern) = self.banner.regex {
+            validate_regex_pattern(pattern).map_err(|reason| {
+                ManifestValidationError::InvalidRegex {
+                    field: "banner.regex".to_string(),
+                    value: pattern.clone(),
+                    reason,
+                }
+            })?;
+        }
+        if self.banner.timeout_ms == Some(0) {
+            return Err(ManifestValidationError::ZeroTimeout {
+                field: "banner.timeout_ms",
+            });
+        }
+
+        if let (Some(boot0), Some(nrst)) = (self.gpio.boot0, self.gpio.nrst) {
+            if boot0 == nrst {
+                return Err(ManifestValidationError::DuplicateGpioLine {
+                    field: "gpio.nrst",
+                    line_offset: nrst,
+                });
+            }
+        }
+        if let Some(motor) = self.gpio.motor_power {
+            if self.gpio.boot0 == Some(motor) || self.gpio.nrst == Some(motor) {
+                return Err(ManifestValidationError::DuplicateGpioLine {
+                    field: "gpio.motor_power",
+                    line_offset: motor,
+                });
+            }
+        }
+
+        if let Some(ref method) = self.flash.method {
+            let norm = method.trim().to_ascii_lowercase();
+            if norm != "swd" && norm != "uart-bootloader" && self.flash.commands.is_empty() {
+                return Err(ManifestValidationError::InvalidFlashMethod {
+                    field: "flash.method",
+                    value: method.clone(),
+                });
+            }
+            if norm == "uart-bootloader" {
+                let port_ok = self
+                    .serial
+                    .port
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty());
+                if !port_ok {
+                    return Err(ManifestValidationError::MissingUartBootloaderField {
+                        field: "serial.port",
+                    });
+                }
+                if self.gpio.boot0.is_none() {
+                    return Err(ManifestValidationError::MissingUartBootloaderField {
+                        field: "gpio.boot0",
+                    });
+                }
+                if self.gpio.nrst.is_none() {
+                    return Err(ManifestValidationError::MissingUartBootloaderField {
+                        field: "gpio.nrst",
+                    });
+                }
+            }
+        }
+
+        Ok(())
+    }
 }
 
 /// Errors that can occur when reading or parsing `stakhal.toml`.
