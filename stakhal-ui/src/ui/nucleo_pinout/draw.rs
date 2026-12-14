@@ -2162,8 +2162,8 @@ mod tests {
         s_def_a.flush();
         s_def_b.flush();
         assert_eq!(
-            s_def_a.data().unwrap().as_ref(),
-            s_def_b.data().unwrap().as_ref(),
+            &*s_def_a.data().unwrap(),
+            &*s_def_b.data().unwrap(),
             "Default skin pinout canvas must stay pixel-identical"
         );
     }
