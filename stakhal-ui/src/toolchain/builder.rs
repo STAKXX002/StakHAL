@@ -1,10 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::toolchain::makefile::{
-    find_bin_files_in_dir, parse_makefile_variables, ArtifactResolution,
-};
+use crate::toolchain::makefile::{find_bin_files_in_dir, ArtifactResolution};
 use crate::toolchain::runner::{get_make_jobs_flag, is_executable_on_path};
+use stakhal_core::adapter::{
+    resolve_effective_plans, AdapterProfile, BuildPlan, CommandSpec, ProjectAdapter,
+    ProjectManifest, Stm32BuildSystem, Stm32CubeAdapter,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildSystem {
@@ -50,148 +52,88 @@ impl BuildSystem {
     }
 }
 
-/// Detect the build system configured in a project directory.
-/// Priority:
-/// 1. Makefile / makefile
-/// 2. CMakeLists.txt
-/// 3. build.ninja
+/// Detect the build system configured in a project directory via `Stm32CubeAdapter`.
 pub fn detect_build_system(project_dir: &Path) -> Option<BuildSystem> {
-    if !project_dir.is_dir() {
-        return None;
-    }
-
-    // 1. Check for Makefile
-    let makefile_candidate = if project_dir.join("Makefile").is_file() {
-        Some(project_dir.join("Makefile"))
-    } else if project_dir.join("makefile").is_file() {
-        Some(project_dir.join("makefile"))
-    } else {
-        None
-    };
-
-    if let Some(makefile_path) = makefile_candidate {
-        let (target, build_dir_name) = if let Ok(content) = std::fs::read_to_string(&makefile_path)
-        {
-            parse_makefile_variables(&content)
-        } else {
-            (None, "build".to_string())
-        };
-        let build_dir = project_dir.join(build_dir_name);
-        return Some(BuildSystem::Makefile {
+    match Stm32CubeAdapter::detect_build_system(project_dir)? {
+        Stm32BuildSystem::Makefile {
             makefile_path,
             target,
             build_dir,
-        });
-    }
-
-    // 2. Check for CMakeLists.txt
-    let cmake_file = project_dir.join("CMakeLists.txt");
-    if cmake_file.is_file() {
-        let target = parse_cmake_target_name(&cmake_file);
-        let build_dir = resolve_cmake_build_dir(project_dir);
-        return Some(BuildSystem::CMake {
+        } => Some(BuildSystem::Makefile {
+            makefile_path,
+            target,
+            build_dir,
+        }),
+        Stm32BuildSystem::CMake {
             cmake_file,
             build_dir,
             target,
-        });
+        } => Some(BuildSystem::CMake {
+            cmake_file,
+            build_dir,
+            target,
+        }),
+        Stm32BuildSystem::Ninja {
+            ninja_file,
+            build_dir,
+        } => Some(BuildSystem::Ninja {
+            ninja_file,
+            build_dir,
+        }),
     }
+}
 
-    // 3. Check for standalone Ninja
-    let root_ninja = project_dir.join("build.ninja");
-    if root_ninja.is_file() {
-        return Some(BuildSystem::Ninja {
-            ninja_file: root_ninja,
-            build_dir: project_dir.to_path_buf(),
-        });
+/// Compute an effective `BuildPlan` for a project using the resolved adapter and optional `stakhal.toml`.
+pub fn build_plan_for_project(
+    adapter: Option<&dyn ProjectAdapter>,
+    manifest: Option<&ProjectManifest>,
+    project_dir: &Path,
+) -> BuildPlan {
+    let profile = AdapterProfile::default();
+    let stm32 = Stm32CubeAdapter;
+    let active: &dyn ProjectAdapter = adapter.unwrap_or(&stm32);
+    let (build_plan, _flash, _banner) = resolve_effective_plans(
+        active,
+        project_dir,
+        &profile,
+        Path::new("firmware.bin"),
+        manifest,
+    );
+    build_plan
+}
+
+/// Verify that a `CommandSpec` program is runnable on `PATH`, preserving helpful hints.
+pub fn check_command_on_path(spec: &CommandSpec) -> Result<(), String> {
+    let prog_path = Path::new(&spec.program);
+    if prog_path.is_absolute() {
+        if prog_path.is_file() {
+            return Ok(());
+        }
+        return Err(format!("Executable '{}' not found.", spec.program));
     }
-
-    let build_ninja = project_dir.join("build").join("build.ninja");
-    if build_ninja.is_file() {
-        return Some(BuildSystem::Ninja {
-            ninja_file: build_ninja,
-            build_dir: project_dir.join("build"),
-        });
+    if is_executable_on_path(&spec.program) {
+        return Ok(());
     }
-
-    None
+    let hint = match spec.program.as_str() {
+        "make" => {
+            "'make' executable not found on PATH. Please install build-essential.".to_string()
+        }
+        "cmake" => "'cmake' executable not found on PATH. Please install cmake.".to_string(),
+        "ninja" => "'ninja' executable not found on PATH. Please install ninja-build.".to_string(),
+        other => format!("'{other}' executable not found on PATH."),
+    };
+    Err(hint)
 }
 
 /// Parse target name from a CMakeLists.txt file.
 pub fn parse_cmake_target_name(cmake_file: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(cmake_file).ok()?;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') {
-            continue;
-        }
-
-        // Check `set(CMAKE_PROJECT_NAME <name>)`
-        if let Some(rest) = trimmed.strip_prefix("set(") {
-            let inner = rest.trim_end_matches(')').trim();
-            let mut parts = inner.split_whitespace();
-            if let (Some(var), Some(val)) = (parts.next(), parts.next()) {
-                if var == "CMAKE_PROJECT_NAME" {
-                    return Some(val.trim_matches('"').to_string());
-                }
-            }
-        }
-
-        // Check `project(<name> ...)`
-        if let Some(rest) = trimmed.strip_prefix("project(") {
-            let inner = rest.trim_end_matches(')').trim();
-            if let Some(proj_name) = inner.split_whitespace().next() {
-                let name = proj_name.trim_matches('"');
-                if !name.starts_with('$') && !name.is_empty() {
-                    return Some(name.to_string());
-                }
-            }
-        }
-
-        // Check `add_executable(<name> ...)`
-        if let Some(rest) = trimmed.strip_prefix("add_executable(") {
-            let inner = rest.trim_end_matches(')').trim();
-            if let Some(exe_name) = inner.split_whitespace().next() {
-                let name = exe_name.trim_matches('"');
-                if !name.starts_with('$') && !name.is_empty() {
-                    return Some(name.to_string());
-                }
-            }
-        }
-    }
-    None
+    Stm32CubeAdapter::parse_cmake_target_name(cmake_file)
 }
 
 /// Resolve the configured build directory for CMake.
 /// Checks `build/Debug`, `build/Release`, `build`, etc.
 pub fn resolve_cmake_build_dir(project_dir: &Path) -> PathBuf {
-    let candidates = [
-        project_dir.join("build").join("Debug"),
-        project_dir.join("build").join("Release"),
-        project_dir.join("build"),
-        project_dir.join("cmake-build-debug"),
-        project_dir.join("cmake-build-release"),
-    ];
-
-    for c in &candidates {
-        if c.join("build.ninja").is_file() || c.join("CMakeCache.txt").is_file() {
-            return c.clone();
-        }
-    }
-
-    // Default to build/Debug if build directory exists or build
-    if project_dir.join("build").is_dir() {
-        if project_dir.join("build").join("Debug").is_dir() {
-            return project_dir.join("build").join("Debug");
-        }
-        return project_dir.join("build");
-    }
-
-    // If CMakePresets.json exists, standard STM32CubeMX presets place binary in build/Debug
-    if project_dir.join("CMakePresets.json").is_file() {
-        return project_dir.join("build").join("Debug");
-    }
-
-    project_dir.join("build")
+    Stm32CubeAdapter::resolve_cmake_build_dir(project_dir)
 }
 
 /// Return the `cmake` configure command `(cmd, args, cwd)` when a CMake project's build
@@ -340,6 +282,57 @@ pub fn find_elf_files_in_dir(dir: &Path) -> Vec<PathBuf> {
     }
     elfs.sort();
     elfs
+}
+
+/// Resolve the build artifact from an adapter `BuildPlan` (or fallback `BuildSystem`).
+pub fn resolve_artifact_for_build_plan(
+    project_dir: &Path,
+    plan: Option<&BuildPlan>,
+    fallback_build_sys: Option<&BuildSystem>,
+) -> ArtifactResolution {
+    if let Some(bs) = fallback_build_sys {
+        let res = resolve_artifact_for_build_system(project_dir, bs);
+        if !matches!(res, ArtifactResolution::NoneFound(_)) {
+            return res;
+        }
+    }
+
+    if let Some(plan) = plan {
+        for pat in &plan.artifact_patterns {
+            if !pat.contains('*') && !pat.contains('?') && !pat.contains('[') {
+                let candidate = if Path::new(pat).is_absolute() {
+                    PathBuf::from(pat)
+                } else {
+                    project_dir.join(pat)
+                };
+                if candidate.is_file()
+                    && candidate
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+                {
+                    return ArtifactResolution::Exact(candidate);
+                }
+            }
+        }
+        if let Some(ref bdir) = plan.build_dir {
+            let bins = find_bin_files_in_dir(bdir);
+            match bins.len() {
+                1 => return ArtifactResolution::Exact(bins.into_iter().next().unwrap()),
+                n if n > 1 => return ArtifactResolution::MultipleCandidates(bins),
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(bs) = fallback_build_sys {
+        resolve_artifact_for_build_system(project_dir, bs)
+    } else {
+        let fallback_dir = plan
+            .and_then(|p| p.build_dir.clone())
+            .unwrap_or_else(|| project_dir.join("build"));
+        ArtifactResolution::NoneFound(fallback_dir)
+    }
 }
 
 /// Resolve the build artifact across any build system, automatically converting

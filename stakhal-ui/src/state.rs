@@ -32,6 +32,7 @@ pub struct BuildTraceState {
     pub has_makefile: bool,
     pub has_build_system: bool,
     pub detected_build_system: Option<crate::toolchain::builder::BuildSystem>,
+    pub current_build_plan: Option<stakhal_core::adapter::BuildPlan>,
     pub selected_probe: Option<String>,
     pub is_traceability_enabled: bool,
     pub captured_build_hash: Option<String>,

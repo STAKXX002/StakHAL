@@ -1,26 +1,46 @@
+use stakhal_core::adapter::{
+    resolve_effective_plans, validate_flash_plan, AdapterProfile, FlashPlan, ProjectAdapter,
+    ProjectManifest, Step, Stm32CubeAdapter,
+};
 use std::path::Path;
 
-pub const STM32_FLASH_BASE_ADDR: &str = "0x08000000";
+pub const STM32_FLASH_BASE_ADDR: &str = stakhal_core::adapter::STM32_FLASH_BASE_ADDR;
 
-/// Construct the arguments for `st-flash write`.
+/// Resolve and validate the `FlashPlan` for a project using the active adapter + optional manifest.
+pub fn build_flash_plan(
+    adapter: Option<&dyn ProjectAdapter>,
+    manifest: Option<&ProjectManifest>,
+    project_dir: &Path,
+    probe_serial: Option<&str>,
+    artifact_path: &Path,
+) -> Result<FlashPlan, String> {
+    let profile = AdapterProfile {
+        probe_serial: probe_serial.map(str::to_string),
+        ..Default::default()
+    };
+    let stm32 = Stm32CubeAdapter;
+    let active: &dyn ProjectAdapter = adapter.unwrap_or(&stm32);
+    let (_build, flash, _banner) =
+        resolve_effective_plans(active, project_dir, &profile, artifact_path, manifest);
+    validate_flash_plan(&flash).map_err(|e| e.to_string())?;
+    Ok(flash)
+}
+
+/// Construct the arguments for `st-flash write` by delegating to `Stm32CubeAdapter::flash_plan`.
 /// Uses `--reset` prior to `write` so st-flash resets the MCU immediately after programming.
 pub fn build_flash_command(
     probe_serial: Option<&str>,
     artifact_path: &Path,
 ) -> (String, Vec<String>) {
-    let mut args = Vec::new();
-    if let Some(serial) = probe_serial {
-        if !serial.is_empty() {
-            args.push("--serial".to_string());
-            args.push(serial.to_string());
-        }
+    let profile = AdapterProfile {
+        probe_serial: probe_serial.map(str::to_string),
+        ..Default::default()
+    };
+    let plan = Stm32CubeAdapter.flash_plan(Path::new("."), &profile, artifact_path);
+    match plan.steps.into_iter().next() {
+        Some(Step::Command(cmd)) => (cmd.program, cmd.args),
+        _ => ("st-flash".to_string(), Vec::new()),
     }
-    args.push("--reset".to_string());
-    args.push("write".to_string());
-    args.push(artifact_path.display().to_string());
-    args.push(STM32_FLASH_BASE_ADDR.to_string());
-
-    ("st-flash".to_string(), args)
 }
 
 #[cfg(test)]

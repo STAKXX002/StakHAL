@@ -104,11 +104,39 @@ fn detect_project_adapter_and_manifest(
     (selected_id, manifest_opt)
 }
 
-pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
-    let (_adapter_id, _manifest) = detect_project_adapter_and_manifest(dir, state, widgets);
+fn update_build_plan_state(
+    dir: &Path,
+    adapter_id: Option<&str>,
+    manifest: Option<&ProjectManifest>,
+    state: &Rc<RefCell<AppState>>,
+) -> bool {
+    let adapter_arc = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        adapter_id.and_then(|id| proj.adapter_registry.get(id))
+    };
+    let build_plan =
+        toolchain::builder::build_plan_for_project(adapter_arc.as_deref(), manifest, dir);
     let build_sys = toolchain::builder::detect_build_system(dir);
-    let has_build_sys = build_sys.is_some();
+    let has_build_sys = !build_plan.commands.is_empty() || build_sys.is_some();
     let has_makefile = dir.join("Makefile").is_file() || dir.join("makefile").is_file();
+
+    {
+        let st = state.borrow();
+        let mut bt = st.build_trace.borrow_mut();
+        bt.has_makefile = has_makefile;
+        bt.has_build_system = has_build_sys;
+        bt.detected_build_system = build_sys;
+        bt.current_build_plan = Some(build_plan);
+    }
+
+    has_build_sys
+}
+
+pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let (adapter_id, manifest) = detect_project_adapter_and_manifest(dir, state, widgets);
+    let has_build_sys =
+        update_build_plan_state(dir, adapter_id.as_deref(), manifest.as_ref(), state);
     let discovery_res = discover_project_files(dir);
 
     {
@@ -130,12 +158,6 @@ pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &
                     proj.discovered_main_c = None;
                 }
             }
-        }
-        {
-            let mut bt = st.build_trace.borrow_mut();
-            bt.has_makefile = has_makefile;
-            bt.has_build_system = has_build_sys;
-            bt.detected_build_system = build_sys;
         }
     }
 
@@ -297,19 +319,15 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
     save_app_config(&dir_path.display().to_string());
     crate::ui::setup_serial::stop_and_reset_hil_runner(state, widgets);
 
-    let (selected_adapter_id, _manifest) =
+    let (selected_adapter_id, manifest) =
         detect_project_adapter_and_manifest(&dir_path, state, widgets);
 
-    let build_sys = toolchain::builder::detect_build_system(&dir_path);
-    let has_build_sys = build_sys.is_some();
-    {
-        let st = state.borrow();
-        let mut bt = st.build_trace.borrow_mut();
-        bt.has_makefile =
-            dir_path.join("Makefile").is_file() || dir_path.join("makefile").is_file();
-        bt.has_build_system = has_build_sys;
-        bt.detected_build_system = build_sys;
-    }
+    let has_build_sys = update_build_plan_state(
+        &dir_path,
+        selected_adapter_id.as_deref(),
+        manifest.as_ref(),
+        state,
+    );
     widgets.btn_build.set_sensitive(has_build_sys);
     widgets.btn_build_flash.set_sensitive(has_build_sys);
 

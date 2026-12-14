@@ -209,24 +209,35 @@ pub fn execute_build_pipeline(
     state: &Rc<RefCell<AppState>>,
     widgets: &Rc<AppWidgets>,
 ) {
-    let (dir, build_sys) = {
+    let (dir, build_sys, adapter_opt, manifest_opt) = {
         let st = state.borrow();
         let mut bt = st.build_trace.borrow_mut();
         if bt.build_in_progress {
             return;
         }
 
-        let dir = match &st.project.borrow().project_dir {
+        let proj = st.project.borrow();
+        let dir = match &proj.project_dir {
             Some(d) => d.clone(),
             None => return,
         };
-        let build_sys = match &bt.detected_build_system {
-            Some(bs) => bs.clone(),
-            None => return,
-        };
+        let adapter_opt = proj
+            .selected_adapter_id
+            .as_deref()
+            .and_then(|id| proj.adapter_registry.get(id));
+        let manifest_opt = proj.project_manifest.clone();
+        let build_sys = bt.detected_build_system.clone();
+        if build_sys.is_none()
+            && bt
+                .current_build_plan
+                .as_ref()
+                .is_none_or(|p| p.commands.is_empty())
+        {
+            return;
+        }
         bt.build_in_progress = true;
         bt.flash_verify_start = None;
-        (dir, build_sys)
+        (dir, build_sys, adapter_opt, manifest_opt)
     };
 
     widgets.area_flash_verify.queue_draw();
@@ -240,18 +251,43 @@ pub fn execute_build_pipeline(
         crate::ui::setup_serial::stop_and_reset_hil_runner(state, widgets);
     }
 
-    let build_cmd_res = toolchain::builder::get_build_command(&build_sys, &dir);
-    let (cmd, args, exec_dir) = match build_cmd_res {
-        Ok(tuple) => tuple,
-        Err(err) => {
-            append_log_text(&widgets.build_log_view, &format!("[ERROR] {}", err));
+    let build_plan = toolchain::builder::build_plan_for_project(
+        adapter_opt.as_deref(),
+        manifest_opt.as_ref(),
+        &dir,
+    );
+    state.borrow().build_trace.borrow_mut().current_build_plan = Some(build_plan.clone());
+
+    let primary_cmd = match build_plan.commands.first() {
+        Some(spec) => spec,
+        None => {
+            append_log_text(
+                &widgets.build_log_view,
+                "[ERROR] No build command configured by adapter or manifest.",
+            );
             update_build_status(&widgets.lbl_build_status, "BUILD FAILED", StatusKind::Error);
             finish_build_pipeline_idle(state, widgets);
             return;
         }
     };
+    if let Err(err) = toolchain::builder::check_command_on_path(primary_cmd) {
+        append_log_text(&widgets.build_log_view, &format!("[ERROR] {}", err));
+        update_build_status(&widgets.lbl_build_status, "BUILD FAILED", StatusKind::Error);
+        finish_build_pipeline_idle(state, widgets);
+        return;
+    }
 
-    let cfg_cmd_opt = toolchain::builder::get_cmake_configure_command(&build_sys, &dir);
+    let (cmd, args, exec_dir) = (
+        primary_cmd.program.clone(),
+        primary_cmd.args.clone(),
+        primary_cmd.cwd.clone(),
+    );
+
+    let cfg_cmd_opt = build_plan
+        .configure_commands
+        .first()
+        .filter(|spec| toolchain::builder::check_command_on_path(spec).is_ok())
+        .map(|spec| (spec.program.clone(), spec.args.clone(), spec.cwd.clone()));
     if cfg_cmd_opt.is_some() {
         update_build_status(
             &widgets.lbl_build_status,
@@ -259,6 +295,12 @@ pub fn execute_build_pipeline(
             StatusKind::Active,
         );
     }
+
+    let build_label = build_plan
+        .build_system_name
+        .clone()
+        .or_else(|| build_sys.as_ref().map(|bs| bs.display_name().to_string()))
+        .unwrap_or_else(|| "Build".to_string());
 
     // Re-read git context asynchronously off the GTK main thread right before build/flash
     // so we never silently compile or flash against a stale branch/HEAD snapshot.
@@ -353,6 +395,7 @@ pub fn execute_build_pipeline(
                     let exec_c = exec_dir.clone();
                     let dir_c = dir.clone();
                     let bs_c = build_sys.clone();
+                    let label_c = build_label.clone();
                     let cfg_c = cfg_cmd_opt.clone();
 
                     present_message_dialog(
@@ -377,6 +420,7 @@ pub fn execute_build_pipeline(
                                     exec_c.clone(),
                                     dir_c.clone(),
                                     bs_c.clone(),
+                                    label_c.clone(),
                                     cfg_c.clone(),
                                     true,
                                     &state_dlg,
@@ -406,6 +450,7 @@ pub fn execute_build_pipeline(
                 exec_dir,
                 dir,
                 build_sys,
+                build_label,
                 cfg_cmd_opt,
                 flash_after_build,
                 &state_git,
@@ -455,7 +500,8 @@ fn proceed_configure_and_build(
     args: Vec<String>,
     exec_dir: PathBuf,
     dir: PathBuf,
-    build_sys: toolchain::builder::BuildSystem,
+    build_sys: Option<toolchain::builder::BuildSystem>,
+    build_label: String,
     cfg_cmd_opt: Option<(String, Vec<String>, PathBuf)>,
     flash_after_build: bool,
     state: &Rc<RefCell<AppState>>,
@@ -476,7 +522,7 @@ fn proceed_configure_and_build(
             &widgets.build_log_view,
             &format!(
                 "[CONFIGURE] [{}] Running `{} {}` in {}",
-                build_sys.display_name(),
+                build_label,
                 cfg_cmd,
                 cfg_args.join(" "),
                 cfg_dir.display()
@@ -493,6 +539,7 @@ fn proceed_configure_and_build(
         let widgets_timer = Rc::clone(widgets);
         let dir_timer = dir.clone();
         let build_sys_timer = build_sys.clone();
+        let build_label_timer = build_label.clone();
 
         glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
             let mut finished = None;
@@ -528,6 +575,7 @@ fn proceed_configure_and_build(
                         exec_dir.clone(),
                         dir_timer.clone(),
                         build_sys_timer.clone(),
+                        build_label_timer.clone(),
                         flash_after_build,
                         &state_timer,
                         &widgets_timer,
@@ -567,6 +615,7 @@ fn proceed_configure_and_build(
         exec_dir,
         dir,
         build_sys,
+        build_label,
         flash_after_build,
         state,
         widgets,
@@ -613,7 +662,8 @@ fn run_build_stage(
     args: Vec<String>,
     exec_dir: PathBuf,
     dir: PathBuf,
-    build_sys: toolchain::builder::BuildSystem,
+    build_sys: Option<toolchain::builder::BuildSystem>,
+    build_label: String,
     flash_after_build: bool,
     state: &Rc<RefCell<AppState>>,
     widgets: &Rc<AppWidgets>,
@@ -671,7 +721,7 @@ fn run_build_stage(
         &widgets.build_log_view,
         &format!(
             "[BUILD] [{}] Running `{} {}` in {}",
-            build_sys.display_name(),
+            build_label,
             cmd,
             args.join(" "),
             exec_dir.display()
@@ -712,9 +762,16 @@ fn run_build_stage(
                     &widgets_timer.build_log_view,
                     &format!("\n[BUILD SUCCESS] `{}` finished successfully.", cmd),
                 );
-                let res = toolchain::builder::resolve_artifact_for_build_system(
+                let current_plan = state_timer
+                    .borrow()
+                    .build_trace
+                    .borrow()
+                    .current_build_plan
+                    .clone();
+                let res = toolchain::builder::resolve_artifact_for_build_plan(
                     &dir_timer,
-                    &build_sys_timer,
+                    current_plan.as_ref(),
+                    build_sys_timer.as_ref(),
                 );
                 match res {
                     toolchain::makefile::ArtifactResolution::Exact(bin_path) => {
@@ -1265,16 +1322,67 @@ pub fn run_flash_stage(
     widgets: &Rc<AppWidgets>,
     project_dir: PathBuf,
 ) {
-    if !toolchain::runner::is_executable_on_path("st-flash") {
-        append_log_text(&widgets.build_log_view, "[ERROR] `st-flash` executable not found on PATH. Please install stlink-tools (e.g. `sudo apt install stlink-tools`).");
+    let (adapter_opt, manifest_opt) = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        let adapter_opt = proj
+            .selected_adapter_id
+            .as_deref()
+            .and_then(|id| proj.adapter_registry.get(id));
+        (adapter_opt, proj.project_manifest.clone())
+    };
+    let flash_plan = match toolchain::flasher::build_flash_plan(
+        adapter_opt.as_deref(),
+        manifest_opt.as_ref(),
+        &project_dir,
+        probe_serial.as_deref(),
+        &artifact,
+    ) {
+        Ok(plan) => plan,
+        Err(err) => {
+            append_log_text(&widgets.build_log_view, &format!("[ERROR] {err}"));
+            update_build_status(&widgets.lbl_build_status, "FLASH ERROR", StatusKind::Error);
+            finish_build_pipeline_idle(state, widgets);
+            return;
+        }
+    };
+
+    let cmd_spec = match flash_plan.steps.first() {
+        Some(stakhal_core::adapter::Step::Command(spec)) if flash_plan.is_command_only() => {
+            spec.clone()
+        }
+        _ => {
+            append_log_text(
+                &widgets.build_log_view,
+                "[FLASH] Selected flash method is not command-only and requires the headless agent.",
+            );
+            update_build_status(
+                &widgets.lbl_build_status,
+                "HEADLESS ONLY",
+                StatusKind::Error,
+            );
+            finish_build_pipeline_idle(state, widgets);
+            return;
+        }
+    };
+
+    if !toolchain::runner::is_executable_on_path(&cmd_spec.program) {
+        append_log_text(
+            &widgets.build_log_view,
+            &format!(
+                "[ERROR] `{}` executable not found on PATH. Please install stlink-tools (e.g. `sudo apt install stlink-tools`).",
+                cmd_spec.program
+            ),
+        );
         update_build_status(
             &widgets.lbl_build_status,
             "ST-FLASH MISSING",
             StatusKind::Error,
         );
-        widgets
-            .toast_overlay
-            .add_toast(adw::Toast::new("[ERROR] `st-flash` not found on PATH"));
+        widgets.toast_overlay.add_toast(adw::Toast::new(&format!(
+            "[ERROR] `{}` not found on PATH",
+            cmd_spec.program
+        )));
         let has_build_system = {
             let st = state.borrow();
             let mut bt = st.build_trace.borrow_mut();
@@ -1316,7 +1424,7 @@ pub fn run_flash_stage(
         widgets.btn_refresh_ports.set_sensitive(true);
     }
 
-    let (cmd, args) = toolchain::flasher::build_flash_command(probe_serial.as_deref(), &artifact);
+    let (cmd, args, cmd_cwd) = (cmd_spec.program, cmd_spec.args, cmd_spec.cwd);
     let git_ctx_for_flash = {
         let st = state.borrow();
         let bt_ctx = st.build_trace.borrow().last_build_git_context.clone();
@@ -1346,7 +1454,7 @@ pub fn run_flash_stage(
         "============================================================",
     );
 
-    let rx = toolchain::runner::spawn_streaming_process(cmd, args, project_dir);
+    let rx = toolchain::runner::spawn_streaming_process(cmd, args, cmd_cwd);
 
     let state_timer = Rc::clone(state);
     let widgets_timer = Rc::clone(widgets);
