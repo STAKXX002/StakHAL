@@ -494,3 +494,46 @@ args = ["--reset", "write", "{ARTIFACT}", "0x08000000"]
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn documented_example_manifest_validates_and_matches_builtin_stm32_swd() {
+    let example_src = include_str!("../../examples/stakhal.toml");
+    let parsed = parse_manifest_str(example_src).expect("examples/stakhal.toml must parse");
+    assert!(
+        parsed.warnings.is_empty(),
+        "examples/stakhal.toml must have no unknown-key warnings: {:?}",
+        parsed.warnings
+    );
+    parsed
+        .manifest
+        .validate()
+        .expect("examples/stakhal.toml must validate cleanly");
+
+    let dir = temp_dir("example_swd");
+    fs::write(dir.join("AA_STM.ioc"), "Mcu.Family=STM32F4\n").unwrap();
+    fs::create_dir_all(dir.join("Core/Src")).unwrap();
+    fs::write(
+        dir.join("Core/Src/main.c"),
+        "int main(void) { return 0; }\n",
+    )
+    .unwrap();
+    fs::write(dir.join("CMakeLists.txt"), "project(AA_STM)\n").unwrap();
+
+    let adapter = Stm32CubeAdapter;
+    let profile = AdapterProfile {
+        jobs: Some(4),
+        ..Default::default()
+    };
+    let artifact = dir.join("build/AA_STM.bin");
+    let (resolved_build, resolved_flash, resolved_banner) =
+        resolve_effective_plans(&adapter, &dir, &profile, &artifact, Some(&parsed.manifest));
+
+    assert_eq!(resolved_build, adapter.build_plan(&dir, &profile));
+    assert_eq!(
+        resolved_flash,
+        adapter.flash_plan(&dir, &profile, &artifact)
+    );
+    assert_eq!(resolved_banner, adapter.banner_spec());
+
+    let _ = fs::remove_dir_all(&dir);
+}

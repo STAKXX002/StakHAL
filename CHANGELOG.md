@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Ecosystem-agnostic adapter architecture in `stakhal-core::adapter`: `ProjectAdapter`, `AdapterRegistry` (with ranked `Confidence` and explicit `DetectionOutcome::Ambiguous` tie reporting), pure-data `CommandSpec`, `BuildPlan`, `FlashPlan` (`Step::{Command, Gpio, Delay, SerialConfig, SerialSend, ExpectSerial}`), and `validate_flash_plan`.
+- `Stm32CubeAdapter` wrapping existing target detection, `.ioc` + source IR loading, golden-tested SWD (`st-flash`) and Make/CMake/Ninja build plans, plus a validated `uart-bootloader` (`stm32flash`) flash plan.
+- Firmware boot banner classifier (`classify_banner` -> `BannerKind::{Release, Dev, Dirty, Unknown}`).
+- Optional per-repository `stakhal.toml` manifest parser, typed `ManifestValidationError` checks (`EmptyProgram`, `NonexistentAbsolutePath`, `InvalidRegex`, `UnknownAdapter`, `DuplicateGpioLine`, `MissingUartBootloaderField`), unknown-key warnings, precedence resolution, and documented [examples/stakhal.toml](examples/stakhal.toml).
+- UI integration displaying detected adapter + confidence badge in the main status bar and showing a headless-agent required message for non-command flash plans (such as `uart-bootloader`).
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

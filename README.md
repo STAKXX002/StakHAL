@@ -52,6 +52,13 @@
 - **Serial Boot Banner Comparison**: Compares incoming `STAKHAL_BUILD:` / `AA_BUILD:` boot banners against the last built and loaded Git context (both bare-hash and optional `branch=<name>` banners) to highlight matches vs mismatches on the connected board.
 - **Per-Project Branch Memory**: Optionally records the last active branch per project directory in `last_project.json`.
 
+### 7. Ecosystem-Agnostic Adapter Layer & `stakhal.toml`
+- **`ProjectAdapter` & `AdapterRegistry` (`stakhal-core::adapter`)**: Project inspection, hardware-model loading, build planning, and flash planning sit behind the GTK-free `ProjectAdapter` trait (`Stm32CubeAdapter` for STM32CubeMX). `AdapterRegistry::detect_outcome` ranks matches across `Certain` / `Likely` / `Weak` confidence and explicitly surfaces ties (`DetectionOutcome::Ambiguous`) rather than guessing silently; the detected adapter and confidence badge is shown in the desktop UI header.
+- **Pure-Data `BuildPlan` & `FlashPlan`**: Build and flash workflows resolve to pure-data command and hardware step descriptions (`Step::Command`, `Step::Gpio { line: Boot0 | Nrst | MotorPower, action: DriveHigh | DriveLow | ReleaseInput }`, `Step::Delay`, `Step::SerialConfig`, `Step::SerialSend`, `Step::ExpectSerial`) plus mandatory `cleanup` steps. `validate_flash_plan` enforces Boot0 low cleanup when Boot0 is driven high, forbids `Nrst` `DriveHigh`, checks non-zero timeouts/valid regexes on `ExpectSerial`, and rejects empty step lists.
+- **Banner Classification**: `classify_banner` classifies incoming `AA_BUILD:` / `STAKHAL_BUILD:` lines into `Release("vMAJOR.MINOR.PATCH")`, `Dev("<describe|hash>")`, `Dirty`, or `Unknown`.
+- **Optional Per-Repo Manifest (`stakhal.toml`)**: Repositories can include a root `stakhal.toml` overriding `adapter`, `[build].commands` / `artifact_glob`, `[flash].method` (`"swd"` or `"uart-bootloader"`) / `[flash].commands`, `[serial]` (`port`, `baud`), `[gpio]` (`chip`, `boot0`, `nrst`, optional `motor_power`), `[banner]`, `header_path`, and `extra_gitignore` (precedence: `stakhal.toml` > adapter defaults > built-ins). See [examples/stakhal.toml](examples/stakhal.toml) for a documented STM32 SWD example.
+- **Desktop UI Execution Scope**: The desktop UI executes command-only `FlashPlan`s (`swd`); plans containing non-command steps such as `uart-bootloader` GPIO/serial sequences display a non-blocking message stating that the headless agent is required.
+
 ---
 
 ## Installation & Setup

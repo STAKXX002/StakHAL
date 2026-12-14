@@ -1,0 +1,49 @@
+# Documented example `stakhal.toml` reproducing built-in STM32CubeMX SWD behavior.
+# Place this file at the root of your firmware repository to override or pin adapter behavior.
+# Precedence: `stakhal.toml` overrides adapter defaults, which override built-ins.
+
+# Optional adapter override (`stm32-cube` is StakHAL's built-in STM32CubeMX adapter).
+adapter = "stm32-cube"
+
+# Output build-info C header path (relative to project root or existing absolute path).
+header_path = "Core/Inc/stakhal_build_info.h"
+
+# Additional `.gitignore` entries ensured alongside the generated build-info header.
+extra_gitignore = []
+
+[build]
+# Optional explicit artifact glob overriding auto-detected `<build_dir>/<TARGET>.bin`.
+# artifact_glob = "build/*.bin"
+
+# Optional build commands replacing Makefile/CMake/Ninja auto-detection:
+# [[build.commands]]
+# program = "make"
+# args = ["-j{JOBS}"]
+
+[flash]
+# Flash method: "swd" (default st-flash command) or "uart-bootloader" (GPIO BOOT0/NRST + stm32flash).
+method = "swd"
+
+# Optional ST-Link serial filter for SWD:
+# probe_serial = "003800333433510937363934"
+
+# Optional explicit flash command overriding adapter defaults:
+# [[flash.commands]]
+# program = "st-flash"
+# args = ["--reset", "write", "{ARTIFACT}", "0x08000000"]
+
+# Required when `flash.method = "uart-bootloader"`:
+# [serial]
+# port = "/dev/ttyAMA0"
+# baud = 115200
+#
+# [gpio]
+# chip = "/dev/gpiochip0"
+# boot0 = 17
+# nrst = 27
+# motor_power = 22
+
+[banner]
+prefixes = ["AA_BUILD:", "STAKHAL_BUILD:"]
+regex = "(AA_BUILD|STAKHAL_BUILD):\\s+\\S+"
+timeout_ms = 5000
