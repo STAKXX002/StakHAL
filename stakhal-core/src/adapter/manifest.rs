@@ -1,4 +1,6 @@
-use crate::adapter::registry::AdapterRegistry;
+use crate::adapter::plans::{BannerSpec, BuildPlan, CommandSpec, FlashPlan, Step};
+use crate::adapter::registry::{AdapterRegistry, DetectionOutcome};
+use crate::adapter::traits::{AdapterProfile, Confidence, DetectionResult, ProjectAdapter};
 use crate::adapter::validate::validate_regex_pattern;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -6,6 +8,7 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Standard project manifest filename located at a project root.
 pub const MANIFEST_FILENAME: &str = "stakhal.toml";
@@ -502,4 +505,294 @@ pub fn load_manifest_from_dir(
         source,
     })?;
     parse_manifest_str(&content).map(Some)
+}
+
+/// Resolved adapter selection taking an optional `stakhal.toml` `adapter` override into account.
+#[derive(Clone)]
+pub struct ResolvedAdapterSelection {
+    pub adapter: Option<Arc<dyn ProjectAdapter>>,
+    pub outcome: DetectionOutcome,
+    pub from_manifest_override: bool,
+}
+
+/// Resolve the active adapter for `project_dir` applying precedence:
+/// `stakhal.toml` (`adapter` override) -> registered adapter detection -> none.
+pub fn resolve_adapter_with_manifest(
+    registry: &AdapterRegistry,
+    project_dir: &Path,
+    manifest: Option<&ProjectManifest>,
+) -> ResolvedAdapterSelection {
+    if let Some(m) = manifest {
+        if let Some(ref adapter_id) = m.adapter {
+            let trimmed = adapter_id.trim();
+            if let Some(adapter) = registry.get(trimmed) {
+                let det = adapter
+                    .detect(project_dir)
+                    .unwrap_or_else(|| DetectionResult {
+                        adapter_id: adapter.id().to_string(),
+                        display_name: adapter.display_name().to_string(),
+                        confidence: Confidence::Certain,
+                        evidence: vec![MANIFEST_FILENAME.to_string()],
+                        target_hint: None,
+                    });
+                return ResolvedAdapterSelection {
+                    adapter: Some(adapter),
+                    outcome: DetectionOutcome::Unique(det),
+                    from_manifest_override: true,
+                };
+            }
+        }
+    }
+
+    let outcome = registry.detect_outcome(project_dir);
+    let adapter = match &outcome {
+        DetectionOutcome::Unique(res) => registry.get(&res.adapter_id),
+        DetectionOutcome::Ambiguous { .. } | DetectionOutcome::NoneFound => None,
+    };
+
+    ResolvedAdapterSelection {
+        adapter,
+        outcome,
+        from_manifest_override: false,
+    }
+}
+
+/// Merge manifest configuration values onto a caller `AdapterProfile`.
+/// Precedence: `stakhal.toml` > caller/adapter defaults.
+pub fn merge_profile_with_manifest(
+    base: &AdapterProfile,
+    manifest: Option<&ProjectManifest>,
+) -> AdapterProfile {
+    let Some(m) = manifest else {
+        return base.clone();
+    };
+
+    AdapterProfile {
+        flash_method: m.flash.method.clone().or_else(|| base.flash_method.clone()),
+        probe_serial: m
+            .flash
+            .probe_serial
+            .clone()
+            .or_else(|| base.probe_serial.clone()),
+        serial_port: m.serial.port.clone().or_else(|| base.serial_port.clone()),
+        serial_baud: m.serial.baud.or(base.serial_baud),
+        banner_timeout_ms: m.banner.timeout_ms.or(base.banner_timeout_ms),
+        banner_pattern: m
+            .banner
+            .regex
+            .clone()
+            .or_else(|| base.banner_pattern.clone()),
+        jobs: base.jobs,
+        target_override: base.target_override.clone(),
+    }
+}
+
+fn expand_manifest_arg(
+    raw: &str,
+    project_dir: &Path,
+    artifact: Option<&Path>,
+    profile: &AdapterProfile,
+) -> String {
+    let jobs = profile.jobs.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    });
+    let mut s = raw
+        .replace("{PROJECT_DIR}", &project_dir.display().to_string())
+        .replace("{JOBS}", &jobs.to_string());
+    if let Some(art) = artifact {
+        s = s.replace("{ARTIFACT}", &art.display().to_string());
+    }
+    if let Some(ref port) = profile.serial_port {
+        s = s.replace("{SERIAL_PORT}", port);
+    }
+    if let Some(baud) = profile.serial_baud {
+        s = s.replace("{SERIAL_BAUD}", &baud.to_string());
+    }
+    if let Some(ref serial) = profile.probe_serial {
+        s = s.replace("{PROBE_SERIAL}", serial);
+    }
+    s
+}
+
+fn manifest_cmd_to_spec(
+    cmd: &ManifestCommand,
+    project_dir: &Path,
+    artifact: Option<&Path>,
+    profile: &AdapterProfile,
+) -> CommandSpec {
+    let cwd = match &cmd.cwd {
+        Some(p) if p.is_absolute() => p.clone(),
+        Some(p) => project_dir.join(p),
+        None => project_dir.to_path_buf(),
+    };
+    let args = cmd
+        .args
+        .iter()
+        .map(|arg| expand_manifest_arg(arg, project_dir, artifact, profile))
+        .collect();
+    CommandSpec {
+        program: cmd.program.clone(),
+        args,
+        cwd,
+        env: cmd.env.clone(),
+    }
+}
+
+/// Apply `stakhal.toml` overrides on top of an adapter's base `BuildPlan`.
+pub fn apply_manifest_to_build_plan(
+    mut base: BuildPlan,
+    manifest: Option<&ProjectManifest>,
+    project_dir: &Path,
+    profile: &AdapterProfile,
+) -> BuildPlan {
+    let Some(m) = manifest else {
+        return base;
+    };
+
+    if !m.build.commands.is_empty() {
+        base.configure_commands.clear();
+        base.commands = m
+            .build
+            .commands
+            .iter()
+            .map(|c| manifest_cmd_to_spec(c, project_dir, None, profile))
+            .collect();
+        base.build_system_name = Some("Manifest".to_string());
+    }
+
+    if let Some(glob) = m
+        .artifact_glob
+        .as_ref()
+        .or(m.build.artifact_glob.as_ref())
+        .or(m.flash.artifact_glob.as_ref())
+    {
+        base.artifact_patterns = vec![glob.clone()];
+    }
+
+    base
+}
+
+/// Apply `stakhal.toml` overrides on top of an adapter's base `FlashPlan`.
+pub fn apply_manifest_to_flash_plan(
+    base: FlashPlan,
+    manifest: Option<&ProjectManifest>,
+    project_dir: &Path,
+    artifact: &Path,
+    profile: &AdapterProfile,
+) -> FlashPlan {
+    let Some(m) = manifest else {
+        return base;
+    };
+
+    if !m.flash.commands.is_empty() {
+        let steps = m
+            .flash
+            .commands
+            .iter()
+            .map(|c| {
+                Step::Command(manifest_cmd_to_spec(
+                    c,
+                    project_dir,
+                    Some(artifact),
+                    profile,
+                ))
+            })
+            .collect();
+        return FlashPlan {
+            steps,
+            cleanup: Vec::new(),
+        };
+    }
+
+    base
+}
+
+/// Apply `stakhal.toml` `[banner]` overrides on top of an adapter's base `BannerSpec`.
+pub fn apply_manifest_to_banner_spec(
+    mut base: BannerSpec,
+    manifest: Option<&ProjectManifest>,
+) -> BannerSpec {
+    let Some(m) = manifest else {
+        return base;
+    };
+
+    let mut prefixes = Vec::new();
+    if let Some(ref p) = m.banner.prefix {
+        if !p.trim().is_empty() {
+            prefixes.push(p.clone());
+        }
+    }
+    for p in &m.banner.prefixes {
+        if !p.trim().is_empty() && !prefixes.contains(p) {
+            prefixes.push(p.clone());
+        }
+    }
+    if !prefixes.is_empty() {
+        base.prefixes = prefixes;
+    }
+
+    if let Some(ref regex) = m.banner.regex {
+        base.pattern = regex.clone();
+    }
+    if let Some(timeout_ms) = m.banner.timeout_ms {
+        base.default_timeout_ms = timeout_ms;
+    }
+
+    base
+}
+
+/// Resolve the build-info header output path with manifest precedence (`header_path` > default).
+pub fn resolve_header_path(
+    default_path: PathBuf,
+    manifest: Option<&ProjectManifest>,
+    project_dir: &Path,
+) -> PathBuf {
+    if let Some(ref rel_or_abs) = manifest.and_then(|m| m.header_path.as_ref()) {
+        let p = Path::new(rel_or_abs);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            project_dir.join(p)
+        }
+    } else {
+        default_path
+    }
+}
+
+/// Append manifest `extra_gitignore` entries without removing adapter defaults.
+pub fn resolve_gitignore_entries(
+    mut default_entries: Vec<String>,
+    manifest: Option<&ProjectManifest>,
+) -> Vec<String> {
+    if let Some(m) = manifest {
+        for entry in &m.extra_gitignore {
+            if !entry.trim().is_empty() && !default_entries.contains(entry) {
+                default_entries.push(entry.clone());
+            }
+        }
+    }
+    default_entries
+}
+
+/// Convenience helper computing effective `BuildPlan`, `FlashPlan`, and `BannerSpec`
+/// with precedence `stakhal.toml` > adapter defaults > built-ins.
+pub fn resolve_effective_plans(
+    adapter: &dyn ProjectAdapter,
+    project_dir: &Path,
+    profile: &AdapterProfile,
+    artifact: &Path,
+    manifest: Option<&ProjectManifest>,
+) -> (BuildPlan, FlashPlan, BannerSpec) {
+    let eff_profile = merge_profile_with_manifest(profile, manifest);
+    let base_build = adapter.build_plan(project_dir, &eff_profile);
+    let base_flash = adapter.flash_plan(project_dir, &eff_profile, artifact);
+    let base_banner = adapter.banner_spec();
+
+    (
+        apply_manifest_to_build_plan(base_build, manifest, project_dir, &eff_profile),
+        apply_manifest_to_flash_plan(base_flash, manifest, project_dir, artifact, &eff_profile),
+        apply_manifest_to_banner_spec(base_banner, manifest),
+    )
 }

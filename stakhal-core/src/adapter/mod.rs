@@ -8,9 +8,12 @@ pub mod validate;
 
 pub use banner::{classify_banner, classify_banner_with_prefixes, BannerKind};
 pub use manifest::{
-    load_manifest_from_dir, parse_manifest_str, ManifestBannerConfig, ManifestBuildConfig,
-    ManifestCommand, ManifestFlashConfig, ManifestGpioConfig, ManifestParseError,
-    ManifestSerialConfig, ManifestValidationError, ParsedManifest, ProjectManifest,
+    apply_manifest_to_banner_spec, apply_manifest_to_build_plan, apply_manifest_to_flash_plan,
+    load_manifest_from_dir, merge_profile_with_manifest, parse_manifest_str,
+    resolve_adapter_with_manifest, resolve_effective_plans, resolve_gitignore_entries,
+    resolve_header_path, ManifestBannerConfig, ManifestBuildConfig, ManifestCommand,
+    ManifestFlashConfig, ManifestGpioConfig, ManifestParseError, ManifestSerialConfig,
+    ManifestValidationError, ParsedManifest, ProjectManifest, ResolvedAdapterSelection,
     MANIFEST_FILENAME,
 };
 pub use plans::{
