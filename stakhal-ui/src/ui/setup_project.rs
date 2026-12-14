@@ -4,6 +4,9 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use stakhal_core::adapter::{
+    load_manifest_from_dir, resolve_adapter_with_manifest, DetectionOutcome, ProjectManifest,
+};
 use stakhal_core::ioc::discovery::discover_project_files;
 use stakhal_core::ir::schema::load_project;
 
@@ -17,7 +20,92 @@ use crate::ui::main_panel::{
 use crate::update_quick_send_buttons;
 use crate::update_traceability_ui;
 
+fn detect_project_adapter_and_manifest(
+    dir: &Path,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+) -> (Option<String>, Option<ProjectManifest>) {
+    let registry = state.borrow().project.borrow().adapter_registry.clone();
+
+    let mut manifest_opt: Option<ProjectManifest> = None;
+    let mut manifest_error: Option<String> = None;
+    let mut warnings: Vec<String> = Vec::new();
+
+    match load_manifest_from_dir(dir) {
+        Ok(Some(parsed)) => {
+            warnings = parsed.warnings;
+            for w in &warnings {
+                append_log_text(&widgets.build_log_view, &format!("[MANIFEST WARNING] {w}"));
+            }
+            if !warnings.is_empty() {
+                widgets
+                    .toast_overlay
+                    .add_toast(adw::Toast::new(&warnings[0]));
+            }
+            if let Err(err) = parsed.manifest.validate_with_registry(&registry) {
+                let msg = format!("Invalid stakhal.toml: {err}");
+                manifest_error = Some(msg.clone());
+                append_log_text(&widgets.build_log_view, &format!("[MANIFEST ERROR] {msg}"));
+                widgets.toast_overlay.add_toast(adw::Toast::new(&msg));
+            } else {
+                manifest_opt = Some(parsed.manifest);
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            let msg = format!("Failed to parse stakhal.toml: {err}");
+            manifest_error = Some(msg.clone());
+            append_log_text(&widgets.build_log_view, &format!("[MANIFEST ERROR] {msg}"));
+            widgets.toast_overlay.add_toast(adw::Toast::new(&msg));
+        }
+    }
+
+    let selection = resolve_adapter_with_manifest(&registry, dir, manifest_opt.as_ref());
+    let selected_id = selection.adapter.as_ref().map(|a| a.id().to_string());
+
+    match &selection.outcome {
+        DetectionOutcome::Ambiguous {
+            top_confidence,
+            candidates,
+        } => {
+            let names: Vec<String> = candidates
+                .iter()
+                .map(|c| format!("{} ({})", c.display_name, c.adapter_id))
+                .collect();
+            let msg = format!(
+                "Ambiguous adapters at {} confidence: {}. Set `adapter = \"...\"` in stakhal.toml.",
+                top_confidence.as_str(),
+                names.join(", ")
+            );
+            append_log_text(
+                &widgets.build_log_view,
+                &format!("[ADAPTER AMBIGUOUS] {msg}"),
+            );
+            widgets.toast_overlay.add_toast(adw::Toast::new(&msg));
+        }
+        DetectionOutcome::NoneFound => {
+            let msg = "No project adapter matched this directory.".to_string();
+            append_log_text(&widgets.build_log_view, &format!("[ADAPTER] {msg}"));
+            widgets.toast_overlay.add_toast(adw::Toast::new(&msg));
+        }
+        DetectionOutcome::Unique(_) => {}
+    }
+
+    {
+        let st = state.borrow();
+        let mut proj = st.project.borrow_mut();
+        proj.adapter_selection = Some(selection.outcome);
+        proj.selected_adapter_id = selected_id.clone();
+        proj.project_manifest = manifest_opt.clone();
+        proj.manifest_error = manifest_error;
+        proj.manifest_warnings = warnings;
+    }
+
+    (selected_id, manifest_opt)
+}
+
 pub fn try_discover_folder(dir: &Path, state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) {
+    let (_adapter_id, _manifest) = detect_project_adapter_and_manifest(dir, state, widgets);
     let build_sys = toolchain::builder::detect_build_system(dir);
     let has_build_sys = build_sys.is_some();
     let has_makefile = dir.join("Makefile").is_file() || dir.join("makefile").is_file();
@@ -209,6 +297,9 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
     save_app_config(&dir_path.display().to_string());
     crate::ui::setup_serial::stop_and_reset_hil_runner(state, widgets);
 
+    let (selected_adapter_id, _manifest) =
+        detect_project_adapter_and_manifest(&dir_path, state, widgets);
+
     let build_sys = toolchain::builder::detect_build_system(&dir_path);
     let has_build_sys = build_sys.is_some();
     {
@@ -222,7 +313,25 @@ pub fn do_load_project(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWidgets>) 
     widgets.btn_build.set_sensitive(has_build_sys);
     widgets.btn_build_flash.set_sensitive(has_build_sys);
 
-    match load_project(&ioc_path, &main_c_path) {
+    let load_res = if let Some(ref adapter_id) = selected_adapter_id {
+        let adapter_opt = state
+            .borrow()
+            .project
+            .borrow()
+            .adapter_registry
+            .get(adapter_id);
+        match adapter_opt {
+            Some(adapter) => adapter
+                .load_hardware_model(&dir_path)
+                .map(|m| m.project)
+                .map_err(|e| e.to_string()),
+            None => load_project(&ioc_path, &main_c_path).map_err(|e| e.to_string()),
+        }
+    } else {
+        load_project(&ioc_path, &main_c_path).map_err(|e| e.to_string())
+    };
+
+    match load_res {
         Ok(project) => {
             apply_loaded_project(project, &main_c_path, state, widgets);
             refresh_git_context_ui(&dir_path, true, state, widgets);

@@ -126,7 +126,8 @@ pub fn ensure_gitignore_ignores_build_info(project_dir: &Path) -> Result<bool, s
     ensure_gitignore_ignores_build_info_for_target(project_dir, &target)
 }
 
-/// Resolve target definition for a given project directory, honoring an explicit CLI override first.
+/// Resolve target definition for a given project directory, honoring an explicit CLI override first,
+/// then querying the `AdapterRegistry` + optional `stakhal.toml` manifest.
 pub fn resolve_target_for_project_with_override(
     project_dir: &Path,
     target_override: Option<&str>,
@@ -137,8 +138,22 @@ pub fn resolve_target_for_project_with_override(
         }
     }
 
-    if let Some(target) = stakhal_core::target::detect_target_from_project_dir(project_dir) {
-        return target;
+    let registry = stakhal_core::adapter::AdapterRegistry::with_builtins();
+    let manifest = stakhal_core::adapter::load_manifest_from_dir(project_dir)
+        .ok()
+        .flatten()
+        .map(|parsed| parsed.manifest);
+    let selection = stakhal_core::adapter::resolve_adapter_with_manifest(
+        &registry,
+        project_dir,
+        manifest.as_ref(),
+    );
+    if let stakhal_core::adapter::DetectionOutcome::Unique(det) = selection.outcome {
+        if let Some(hint) = det.target_hint {
+            if let Some(target) = stakhal_core::target::TargetDefinition::from_name(&hint) {
+                return target;
+            }
+        }
     }
 
     stakhal_core::target::TargetDefinition::legacy()
