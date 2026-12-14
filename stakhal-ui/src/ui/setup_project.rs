@@ -91,6 +91,12 @@ fn detect_project_adapter_and_manifest(
         DetectionOutcome::Unique(_) => {}
     }
 
+    crate::ui::main_panel::apply_adapter_badge_to_label(
+        &widgets.lbl_adapter_badge,
+        Some(&selection.outcome),
+        selection.from_manifest_override,
+    );
+
     {
         let st = state.borrow();
         let mut proj = st.project.borrow_mut();

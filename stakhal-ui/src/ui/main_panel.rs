@@ -66,6 +66,85 @@ pub fn populate_branch_dropdown(
     git_widgets.updating_git_branches.set(false);
 }
 
+/// Format detected adapter badge text from a `DetectionOutcome`.
+pub fn format_adapter_badge(
+    outcome: Option<&stakhal_core::adapter::DetectionOutcome>,
+    from_manifest: bool,
+) -> (String, String) {
+    match outcome {
+        Some(stakhal_core::adapter::DetectionOutcome::Unique(det)) => {
+            let suffix = if from_manifest { " • manifest" } else { "" };
+            let text = format!(
+                "ADAPTER: {} ({}{})",
+                det.display_name,
+                det.confidence.as_str(),
+                suffix
+            );
+            let tooltip = if det.evidence.is_empty() {
+                format!("Adapter ID: {}", det.adapter_id)
+            } else {
+                format!(
+                    "Adapter ID: {}\nEvidence: {}",
+                    det.adapter_id,
+                    det.evidence.join(", ")
+                )
+            };
+            (text, tooltip)
+        }
+        Some(stakhal_core::adapter::DetectionOutcome::Ambiguous {
+            top_confidence,
+            candidates,
+        }) => {
+            let ids: Vec<&str> = candidates.iter().map(|c| c.adapter_id.as_str()).collect();
+            (
+                format!(
+                    "ADAPTER: Ambiguous ({}, {} candidates)",
+                    top_confidence.as_str(),
+                    candidates.len()
+                ),
+                format!(
+                    "Multiple adapters matched with equal confidence: {}. Set `adapter` in stakhal.toml.",
+                    ids.join(", ")
+                ),
+            )
+        }
+        Some(stakhal_core::adapter::DetectionOutcome::NoneFound) => (
+            "ADAPTER: None matched".to_string(),
+            "No registered project adapter matched this directory.".to_string(),
+        ),
+        None => (
+            "ADAPTER: N/A".to_string(),
+            "No folder inspected yet.".to_string(),
+        ),
+    }
+}
+
+/// Apply adapter badge text and tooltip to `lbl_adapter_badge`.
+pub fn apply_adapter_badge_to_label(
+    label: &gtk4::Label,
+    outcome: Option<&stakhal_core::adapter::DetectionOutcome>,
+    from_manifest: bool,
+) {
+    let (text, tooltip) = format_adapter_badge(outcome, from_manifest);
+    label.set_text(&text);
+    label.set_tooltip_text(Some(&tooltip));
+    label.remove_css_class("dim-label");
+    label.remove_css_class("status-ready");
+    label.remove_css_class("status-active");
+    label.remove_css_class("status-error");
+    match outcome {
+        Some(stakhal_core::adapter::DetectionOutcome::Unique(_)) => {
+            label.add_css_class("status-ready");
+        }
+        Some(stakhal_core::adapter::DetectionOutcome::Ambiguous { .. }) => {
+            label.add_css_class("status-active");
+        }
+        _ => {
+            label.add_css_class("dim-label");
+        }
+    }
+}
+
 /// Detect whether the on-disk git branch/commit changed since the project was loaded.
 /// Ignores dirty-only working-tree edits on the same branch & commit.
 pub fn has_git_context_diverged(
@@ -199,6 +278,7 @@ pub struct MainPanelWidgets {
     pub lbl_project_name: gtk4::Label,
     pub lbl_mcu_family: gtk4::Label,
     pub lbl_mcu_name: gtk4::Label,
+    pub lbl_adapter_badge: gtk4::Label,
     pub lbl_build_traceability: gtk4::Label,
     pub area_traceability_verify: gtk4::DrawingArea,
     pub lbl_periph_header: gtk4::Label,
@@ -354,6 +434,18 @@ pub fn build_main_panel() -> MainPanelWidgets {
         .css_classes(vec!["caption".to_string(), "data-mono".to_string()])
         .build();
 
+    let lbl_adapter_badge = gtk4::Label::builder()
+        .label("ADAPTER: N/A")
+        .halign(gtk4::Align::Start)
+        .css_classes(vec![
+            "caption".to_string(),
+            "data-mono".to_string(),
+            "status-chip".to_string(),
+            "dim-label".to_string(),
+        ])
+        .tooltip_text("Detected project adapter and confidence")
+        .build();
+
     let lbl_build_traceability = gtk4::Label::builder()
         .label("BUILD: Unknown")
         .halign(gtk4::Align::Start)
@@ -404,6 +496,7 @@ pub fn build_main_panel() -> MainPanelWidgets {
     status_bar_box.append(&lbl_project_name);
     status_bar_box.append(&lbl_mcu_family);
     status_bar_box.append(&lbl_mcu_name);
+    status_bar_box.append(&lbl_adapter_badge);
     status_bar_box.append(&box_trace_row);
     status_bar_box.append(&lbl_git_badge);
     status_bar_box.append(&combo_git_branches);
@@ -572,6 +665,7 @@ pub fn build_main_panel() -> MainPanelWidgets {
         lbl_project_name,
         lbl_mcu_family,
         lbl_mcu_name,
+        lbl_adapter_badge,
         lbl_build_traceability,
         area_traceability_verify,
         lbl_periph_header,

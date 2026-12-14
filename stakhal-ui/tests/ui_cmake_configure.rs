@@ -71,6 +71,7 @@ message(FATAL_ERROR "DELIBERATE_BROKEN_CMAKE_TEST")
         lbl_project_name: gtk4::Label::new(None),
         lbl_mcu_family: gtk4::Label::new(None),
         lbl_mcu_name: gtk4::Label::new(None),
+        lbl_adapter_badge: gtk4::Label::new(None),
         lbl_build_traceability: gtk4::Label::new(None),
         area_traceability_verify: gtk4::DrawingArea::new(),
         git_widgets: Default::default(),

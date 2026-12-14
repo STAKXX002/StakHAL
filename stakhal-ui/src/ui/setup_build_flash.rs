@@ -1181,12 +1181,67 @@ pub fn update_traceability_ui(state: &Rc<RefCell<AppState>>, widgets: &Rc<AppWid
     }
 }
 
+fn resolve_ui_flash_command(
+    artifact: &std::path::Path,
+    probe_serial: Option<&str>,
+    state: &Rc<RefCell<AppState>>,
+    widgets: &Rc<AppWidgets>,
+    project_dir: &std::path::Path,
+) -> Option<stakhal_core::adapter::CommandSpec> {
+    let (adapter_opt, manifest_opt) = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        let adapter_opt = proj
+            .selected_adapter_id
+            .as_deref()
+            .and_then(|id| proj.adapter_registry.get(id));
+        (adapter_opt, proj.project_manifest.clone())
+    };
+    let plan = match toolchain::flasher::build_flash_plan(
+        adapter_opt.as_deref(),
+        manifest_opt.as_ref(),
+        project_dir,
+        probe_serial,
+        artifact,
+    ) {
+        Ok(plan) => plan,
+        Err(err) => {
+            append_log_text(&widgets.build_log_view, &format!("[FLASH ERROR] {err}"));
+            update_build_status(&widgets.lbl_build_status, "FLASH ERROR", StatusKind::Error);
+            widgets.toast_overlay.add_toast(adw::Toast::new(&err));
+            finish_build_pipeline_idle(state, widgets);
+            return None;
+        }
+    };
+    match plan.steps.first() {
+        Some(stakhal_core::adapter::Step::Command(spec)) if plan.is_command_only() => {
+            Some(spec.clone())
+        }
+        _ => {
+            let msg = "This flash method requires the headless agent (plan contains GPIO/serial steps not executed by the desktop UI).";
+            append_log_text(&widgets.build_log_view, &format!("[FLASH] {msg}"));
+            update_build_status(
+                &widgets.lbl_build_status,
+                "HEADLESS ONLY",
+                StatusKind::Error,
+            );
+            widgets.toast_overlay.add_toast(adw::Toast::new(msg));
+            finish_build_pipeline_idle(state, widgets);
+            None
+        }
+    }
+}
+
 pub fn run_probe_detection_and_flash(
     artifact: PathBuf,
     state: &Rc<RefCell<AppState>>,
     widgets: &Rc<AppWidgets>,
     project_dir: PathBuf,
 ) {
+    if resolve_ui_flash_command(&artifact, None, state, widgets, &project_dir).is_none() {
+        return;
+    }
+
     append_log_text(
         &widgets.build_log_view,
         "\n============================================================",
@@ -1322,48 +1377,14 @@ pub fn run_flash_stage(
     widgets: &Rc<AppWidgets>,
     project_dir: PathBuf,
 ) {
-    let (adapter_opt, manifest_opt) = {
-        let st = state.borrow();
-        let proj = st.project.borrow();
-        let adapter_opt = proj
-            .selected_adapter_id
-            .as_deref()
-            .and_then(|id| proj.adapter_registry.get(id));
-        (adapter_opt, proj.project_manifest.clone())
-    };
-    let flash_plan = match toolchain::flasher::build_flash_plan(
-        adapter_opt.as_deref(),
-        manifest_opt.as_ref(),
-        &project_dir,
-        probe_serial.as_deref(),
+    let Some(cmd_spec) = resolve_ui_flash_command(
         &artifact,
-    ) {
-        Ok(plan) => plan,
-        Err(err) => {
-            append_log_text(&widgets.build_log_view, &format!("[ERROR] {err}"));
-            update_build_status(&widgets.lbl_build_status, "FLASH ERROR", StatusKind::Error);
-            finish_build_pipeline_idle(state, widgets);
-            return;
-        }
-    };
-
-    let cmd_spec = match flash_plan.steps.first() {
-        Some(stakhal_core::adapter::Step::Command(spec)) if flash_plan.is_command_only() => {
-            spec.clone()
-        }
-        _ => {
-            append_log_text(
-                &widgets.build_log_view,
-                "[FLASH] Selected flash method is not command-only and requires the headless agent.",
-            );
-            update_build_status(
-                &widgets.lbl_build_status,
-                "HEADLESS ONLY",
-                StatusKind::Error,
-            );
-            finish_build_pipeline_idle(state, widgets);
-            return;
-        }
+        probe_serial.as_deref(),
+        state,
+        widgets,
+        &project_dir,
+    ) else {
+        return;
     };
 
     if !toolchain::runner::is_executable_on_path(&cmd_spec.program) {
