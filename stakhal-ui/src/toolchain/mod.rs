@@ -4,6 +4,6 @@ pub mod git;
 pub mod hil_runner;
 pub use stakhal_toolchain::makefile;
 pub mod probe;
-pub mod runner;
+pub use stakhal_toolchain::runner;
 pub mod serial;
 pub mod traceability;
