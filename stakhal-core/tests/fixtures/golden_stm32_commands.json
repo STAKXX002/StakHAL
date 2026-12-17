@@ -43,5 +43,37 @@
       "{ARTIFACT}",
       "0x08000000"
     ]
+  },
+  "openocd_stlink_flash": {
+    "program": "openocd",
+    "args": [
+      "-f",
+      "interface/stlink.cfg",
+      "-f",
+      "target/stm32f4x.cfg",
+      "-c",
+      "program {ARTIFACT} verify reset exit 0x08000000"
+    ]
+  },
+  "openocd_gpio_flash": {
+    "program": "openocd",
+    "args": [
+      "-c",
+      "adapter driver linuxgpiod",
+      "-c",
+      "adapter gpio swclk 25 -chip 0",
+      "-c",
+      "adapter gpio swdio 24 -chip 0",
+      "-c",
+      "adapter gpio srst 18 -chip 0",
+      "-c",
+      "transport select swd",
+      "-f",
+      "target/stm32f4x.cfg",
+      "-c",
+      "reset_config srst_only srst_open_drain",
+      "-c",
+      "program {ARTIFACT} verify reset exit 0x08000000"
+    ]
   }
 }

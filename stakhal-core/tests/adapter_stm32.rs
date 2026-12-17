@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use stakhal_core::adapter::{
     validate_flash_plan, AdapterProfile, Confidence, GpioAction, LogicalLine, Parity,
-    ProjectAdapter, Step, Stm32CubeAdapter,
+    ProjectAdapter, Step, Stm32CubeAdapter, SwdGpioConfig,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ struct GoldenStm32Commands {
     ninja_build: GoldenCmd,
     swd_flash_default: GoldenCmd,
     swd_flash_with_serial: GoldenCmd,
+    openocd_stlink_flash: GoldenCmd,
+    openocd_gpio_flash: GoldenCmd,
 }
 
 fn load_golden() -> GoldenStm32Commands {
@@ -218,7 +220,7 @@ fn swd_build_and_flash_plans_equal_captured_golden_commands() {
 
     let serial_profile = AdapterProfile {
         probe_serial: Some("003800333433510937363934".to_string()),
-        ..profile
+        ..profile.clone()
     };
     let swd_serial = adapter.flash_plan(&proj_dir, &serial_profile, &artifact);
     validate_flash_plan(&swd_serial).expect("swd serial plan must validate");
@@ -233,6 +235,69 @@ fn swd_build_and_flash_plans_equal_captured_golden_commands() {
                     Some(&artifact),
                     jobs
                 )
+            );
+            assert_eq!(cmd.timeout_s, Some(60));
+        }
+        other => panic!("expected Command step, got {:?}", other),
+    }
+
+    // openocd-stlink
+    let stlink_profile = AdapterProfile {
+        flash_programmer: Some("openocd-stlink".to_string()),
+        ..profile.clone()
+    };
+    let openocd_stlink = adapter.flash_plan(&proj_dir, &stlink_profile, &artifact);
+    validate_flash_plan(&openocd_stlink).expect("openocd-stlink plan must validate");
+    match &openocd_stlink.steps[0] {
+        Step::Command(cmd) => {
+            assert_eq!(cmd.program, golden.openocd_stlink_flash.program);
+            assert_eq!(
+                cmd.args,
+                render_args(
+                    &golden.openocd_stlink_flash.args,
+                    &proj_dir,
+                    Some(&artifact),
+                    jobs
+                )
+            );
+            assert_eq!(cmd.timeout_s, Some(60));
+        }
+        other => panic!("expected Command step, got {:?}", other),
+    }
+
+    // openocd-gpio
+    let gpio_profile = AdapterProfile {
+        flash_programmer: Some("openocd-gpio".to_string()),
+        swd_gpio: Some(SwdGpioConfig {
+            chip: 0,
+            swclk: 25,
+            swdio: 24,
+            srst: 18,
+        }),
+        ..profile
+    };
+    let openocd_gpio = adapter.flash_plan(&proj_dir, &gpio_profile, &artifact);
+    validate_flash_plan(&openocd_gpio).expect("openocd-gpio plan must validate");
+    match &openocd_gpio.steps[0] {
+        Step::Command(cmd) => {
+            assert_eq!(cmd.program, golden.openocd_gpio_flash.program);
+            assert_eq!(
+                cmd.args,
+                render_args(
+                    &golden.openocd_gpio_flash.args,
+                    &proj_dir,
+                    Some(&artifact),
+                    jobs
+                )
+            );
+            assert_eq!(cmd.timeout_s, Some(180));
+            assert!(
+                !cmd.args.iter().any(|a| a.contains("adapter speed")),
+                "linuxgpiod ignores adapter speed and must not pass it"
+            );
+            assert!(
+                !cmd.args.iter().any(|a| a.contains("-open-drain")),
+                "srst must not pass -open-drain flag"
             );
         }
         other => panic!("expected Command step, got {:?}", other),
