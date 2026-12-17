@@ -537,3 +537,159 @@ fn documented_example_manifest_validates_and_matches_builtin_stm32_swd() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn programmer_timeout_and_swd_gpio_validation() {
+    // Valid openocd-stlink with custom timeout
+    let stlink = parse_manifest_str(
+        r#"
+[flash]
+method = "swd"
+programmer = "openocd-stlink"
+timeout_s = 45
+"#,
+    )
+    .unwrap();
+    assert!(stlink.warnings.is_empty());
+    stlink.manifest.validate().unwrap();
+
+    // Valid openocd-gpio with all [swd_gpio] fields
+    let gpio_ok = parse_manifest_str(
+        r#"
+[flash]
+method = "swd"
+programmer = "openocd-gpio"
+timeout_s = 180
+
+[swd_gpio]
+chip = 0
+swclk = 25
+swdio = 24
+srst = 18
+"#,
+    )
+    .unwrap();
+    assert!(gpio_ok.warnings.is_empty());
+    gpio_ok.manifest.validate().unwrap();
+
+    // Unknown programmer rejected
+    let bad_prog = parse_manifest_str(
+        r#"
+[flash]
+programmer = "jlink-magic"
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        bad_prog.manifest.validate(),
+        Err(ManifestValidationError::InvalidFlashProgrammer {
+            field: "flash.programmer",
+            ..
+        })
+    ));
+
+    // Zero flash timeout rejected
+    let zero_to = parse_manifest_str(
+        r#"
+[flash]
+timeout_s = 0
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        zero_to.manifest.validate(),
+        Err(ManifestValidationError::ZeroTimeout {
+            field: "flash.timeout_s"
+        })
+    );
+
+    // Negative chip rejected
+    let neg_chip = parse_manifest_str(
+        r#"
+[flash]
+programmer = "openocd-gpio"
+[swd_gpio]
+chip = -1
+swclk = 25
+swdio = 24
+srst = 18
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        neg_chip.manifest.validate(),
+        Err(ManifestValidationError::InvalidSwdGpioChip {
+            field: "swd_gpio.chip",
+            value: -1
+        })
+    );
+
+    // Missing swd_gpio fields rejected for openocd-gpio
+    for (missing_toml, expected_field) in [
+        (
+            "[flash]\nprogrammer = \"openocd-gpio\"\n[swd_gpio]\nswclk = 25\nswdio = 24\nsrst = 18\n",
+            "swd_gpio.chip",
+        ),
+        (
+            "[flash]\nprogrammer = \"openocd-gpio\"\n[swd_gpio]\nchip = 0\nswdio = 24\nsrst = 18\n",
+            "swd_gpio.swclk",
+        ),
+        (
+            "[flash]\nprogrammer = \"openocd-gpio\"\n[swd_gpio]\nchip = 0\nswclk = 25\nsrst = 18\n",
+            "swd_gpio.swdio",
+        ),
+        (
+            "[flash]\nprogrammer = \"openocd-gpio\"\n[swd_gpio]\nchip = 0\nswclk = 25\nswdio = 24\n",
+            "swd_gpio.srst",
+        ),
+    ] {
+        let parsed = parse_manifest_str(missing_toml).unwrap();
+        assert_eq!(
+            parsed.manifest.validate(),
+            Err(ManifestValidationError::MissingSwdGpioField {
+                field: expected_field
+            })
+        );
+    }
+
+    // Duplicate swd_gpio lines rejected
+    let dup_lines = parse_manifest_str(
+        r#"
+[flash]
+programmer = "openocd-gpio"
+[swd_gpio]
+chip = 0
+swclk = 25
+swdio = 25
+srst = 18
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        dup_lines.manifest.validate(),
+        Err(ManifestValidationError::DuplicateGpioLine {
+            field: "swd_gpio.swdio",
+            line_offset: 25
+        })
+    );
+
+    let dup_srst = parse_manifest_str(
+        r#"
+[flash]
+programmer = "openocd-gpio"
+[swd_gpio]
+chip = 0
+swclk = 25
+swdio = 24
+srst = 25
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        dup_srst.manifest.validate(),
+        Err(ManifestValidationError::DuplicateGpioLine {
+            field: "swd_gpio.srst",
+            line_offset: 25
+        })
+    );
+}

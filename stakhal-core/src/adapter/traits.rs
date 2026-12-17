@@ -36,11 +36,26 @@ pub struct DetectionResult {
     pub target_hint: Option<String>,
 }
 
+/// GPIO chip and line offsets for `openocd-gpio` bit-banged SWD programming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SwdGpioConfig {
+    pub chip: u32,
+    pub swclk: u32,
+    pub swdio: u32,
+    pub srst: u32,
+}
+
 /// Profile parameters supplied to pure-data `build_plan` and `flash_plan` builders.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AdapterProfile {
     /// Flash method selector (for STM32: `"swd"` default or `"uart-bootloader"`).
     pub flash_method: Option<String>,
+    /// SWD programmer selector (`"st-flash"` default, `"openocd-stlink"`, or `"openocd-gpio"`).
+    pub flash_programmer: Option<String>,
+    /// Optional flash command timeout override in seconds.
+    pub flash_timeout_s: Option<u64>,
+    /// Optional GPIO pin mapping for `openocd-gpio`.
+    pub swd_gpio: Option<SwdGpioConfig>,
     /// Optional SWD probe serial number (e.g. ST-Link `--serial`).
     pub probe_serial: Option<String>,
     /// Optional serial device path for UART bootloader flashing or banner verification.

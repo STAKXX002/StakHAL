@@ -13,8 +13,8 @@ pub use manifest::{
     resolve_adapter_with_manifest, resolve_effective_plans, resolve_gitignore_entries,
     resolve_header_path, ManifestBannerConfig, ManifestBuildConfig, ManifestCommand,
     ManifestFlashConfig, ManifestGpioConfig, ManifestParseError, ManifestSerialConfig,
-    ManifestValidationError, ParsedManifest, ProjectManifest, ResolvedAdapterSelection,
-    MANIFEST_FILENAME,
+    ManifestSwdGpioConfig, ManifestValidationError, ParsedManifest, ProjectManifest,
+    ResolvedAdapterSelection, MANIFEST_FILENAME,
 };
 pub use plans::{
     BannerSpec, BuildPlan, CommandSpec, FlashPlan, GpioAction, LogicalLine, Parity, Step,
@@ -23,5 +23,6 @@ pub use registry::{AdapterRegistry, DetectionOutcome};
 pub use stm32::{Stm32BuildSystem, Stm32CubeAdapter, STM32_FLASH_BASE_ADDR};
 pub use traits::{
     AdapterError, AdapterProfile, Confidence, DetectionResult, HardwareModel, ProjectAdapter,
+    SwdGpioConfig,
 };
 pub use validate::{validate_flash_plan, validate_regex_pattern, PlanError};
