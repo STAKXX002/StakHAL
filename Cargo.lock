@@ -881,6 +881,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "stakhal-toolchain"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serialport",
+ "stakhal-core",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "stakhal-ui"
 version = "0.6.0"
 dependencies = [
@@ -891,6 +903,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "stakhal-core",
+ "stakhal-toolchain",
 ]
 
 [[package]]
