@@ -195,28 +195,77 @@ fn swd_build_and_flash_plans_equal_captured_golden_commands() {
     );
     let _ = fs::remove_dir_all(&ninja_dir);
 
+    fn assert_swd_plan_envelope(
+        plan: &stakhal_core::adapter::FlashPlan,
+    ) -> &stakhal_core::adapter::CommandSpec {
+        assert!(plan.cleanup.is_empty());
+        assert_eq!(plan.steps.len(), 7);
+        assert_eq!(
+            plan.steps[0],
+            Step::SerialConfig {
+                baud: 115_200,
+                data_bits: 8,
+                parity: Parity::None,
+                stop_bits: 1,
+            }
+        );
+        assert_eq!(
+            plan.steps[1],
+            Step::PollCommand {
+                send: "BUILD".to_string(),
+                expect_prefix: "AA_BUILD:".to_string(),
+                timeout_ms: 2000,
+                interval_ms: 300,
+            }
+        );
+        assert_eq!(
+            plan.steps[2],
+            Step::SerialSend {
+                text: "STOP".to_string(),
+            }
+        );
+        assert_eq!(plan.steps[3], Step::SerialRelease);
+        assert_eq!(
+            plan.steps[5],
+            Step::SerialConfig {
+                baud: 115_200,
+                data_bits: 8,
+                parity: Parity::None,
+                stop_bits: 1,
+            }
+        );
+        assert_eq!(
+            plan.steps[6],
+            Step::PollCommand {
+                send: "BUILD".to_string(),
+                expect_prefix: "AA_BUILD:".to_string(),
+                timeout_ms: 5000,
+                interval_ms: 300,
+            }
+        );
+        match &plan.steps[4] {
+            Step::Command(cmd) => cmd,
+            other => panic!("expected Command step at index 4, got {:?}", other),
+        }
+    }
+
     // SWD flash default & with serial
     let artifact = PathBuf::from("/tmp/firmware.bin");
     let proj_dir = PathBuf::from("/tmp/proj");
     let swd_default = adapter.flash_plan(&proj_dir, &profile, &artifact);
     validate_flash_plan(&swd_default).expect("swd default plan must validate");
-    assert!(swd_default.cleanup.is_empty());
-    assert_eq!(swd_default.steps.len(), 1);
-    match &swd_default.steps[0] {
-        Step::Command(cmd) => {
-            assert_eq!(cmd.program, golden.swd_flash_default.program);
-            assert_eq!(
-                cmd.args,
-                render_args(
-                    &golden.swd_flash_default.args,
-                    &proj_dir,
-                    Some(&artifact),
-                    jobs
-                )
-            );
-        }
-        other => panic!("expected Command step, got {:?}", other),
-    }
+    let cmd = assert_swd_plan_envelope(&swd_default);
+    assert_eq!(cmd.program, golden.swd_flash_default.program);
+    assert_eq!(
+        cmd.args,
+        render_args(
+            &golden.swd_flash_default.args,
+            &proj_dir,
+            Some(&artifact),
+            jobs
+        )
+    );
+    assert_eq!(cmd.timeout_s, Some(60));
 
     let serial_profile = AdapterProfile {
         probe_serial: Some("003800333433510937363934".to_string()),
@@ -224,22 +273,18 @@ fn swd_build_and_flash_plans_equal_captured_golden_commands() {
     };
     let swd_serial = adapter.flash_plan(&proj_dir, &serial_profile, &artifact);
     validate_flash_plan(&swd_serial).expect("swd serial plan must validate");
-    match &swd_serial.steps[0] {
-        Step::Command(cmd) => {
-            assert_eq!(cmd.program, golden.swd_flash_with_serial.program);
-            assert_eq!(
-                cmd.args,
-                render_args(
-                    &golden.swd_flash_with_serial.args,
-                    &proj_dir,
-                    Some(&artifact),
-                    jobs
-                )
-            );
-            assert_eq!(cmd.timeout_s, Some(60));
-        }
-        other => panic!("expected Command step, got {:?}", other),
-    }
+    let cmd = assert_swd_plan_envelope(&swd_serial);
+    assert_eq!(cmd.program, golden.swd_flash_with_serial.program);
+    assert_eq!(
+        cmd.args,
+        render_args(
+            &golden.swd_flash_with_serial.args,
+            &proj_dir,
+            Some(&artifact),
+            jobs
+        )
+    );
+    assert_eq!(cmd.timeout_s, Some(60));
 
     // openocd-stlink
     let stlink_profile = AdapterProfile {
@@ -248,22 +293,18 @@ fn swd_build_and_flash_plans_equal_captured_golden_commands() {
     };
     let openocd_stlink = adapter.flash_plan(&proj_dir, &stlink_profile, &artifact);
     validate_flash_plan(&openocd_stlink).expect("openocd-stlink plan must validate");
-    match &openocd_stlink.steps[0] {
-        Step::Command(cmd) => {
-            assert_eq!(cmd.program, golden.openocd_stlink_flash.program);
-            assert_eq!(
-                cmd.args,
-                render_args(
-                    &golden.openocd_stlink_flash.args,
-                    &proj_dir,
-                    Some(&artifact),
-                    jobs
-                )
-            );
-            assert_eq!(cmd.timeout_s, Some(60));
-        }
-        other => panic!("expected Command step, got {:?}", other),
-    }
+    let cmd = assert_swd_plan_envelope(&openocd_stlink);
+    assert_eq!(cmd.program, golden.openocd_stlink_flash.program);
+    assert_eq!(
+        cmd.args,
+        render_args(
+            &golden.openocd_stlink_flash.args,
+            &proj_dir,
+            Some(&artifact),
+            jobs
+        )
+    );
+    assert_eq!(cmd.timeout_s, Some(60));
 
     // openocd-gpio
     let gpio_profile = AdapterProfile {
@@ -278,30 +319,26 @@ fn swd_build_and_flash_plans_equal_captured_golden_commands() {
     };
     let openocd_gpio = adapter.flash_plan(&proj_dir, &gpio_profile, &artifact);
     validate_flash_plan(&openocd_gpio).expect("openocd-gpio plan must validate");
-    match &openocd_gpio.steps[0] {
-        Step::Command(cmd) => {
-            assert_eq!(cmd.program, golden.openocd_gpio_flash.program);
-            assert_eq!(
-                cmd.args,
-                render_args(
-                    &golden.openocd_gpio_flash.args,
-                    &proj_dir,
-                    Some(&artifact),
-                    jobs
-                )
-            );
-            assert_eq!(cmd.timeout_s, Some(180));
-            assert!(
-                !cmd.args.iter().any(|a| a.contains("adapter speed")),
-                "linuxgpiod ignores adapter speed and must not pass it"
-            );
-            assert!(
-                !cmd.args.iter().any(|a| a.contains("-open-drain")),
-                "srst must not pass -open-drain flag"
-            );
-        }
-        other => panic!("expected Command step, got {:?}", other),
-    }
+    let cmd = assert_swd_plan_envelope(&openocd_gpio);
+    assert_eq!(cmd.program, golden.openocd_gpio_flash.program);
+    assert_eq!(
+        cmd.args,
+        render_args(
+            &golden.openocd_gpio_flash.args,
+            &proj_dir,
+            Some(&artifact),
+            jobs
+        )
+    );
+    assert_eq!(cmd.timeout_s, Some(180));
+    assert!(
+        !cmd.args.iter().any(|a| a.contains("adapter speed")),
+        "linuxgpiod ignores adapter speed and must not pass it"
+    );
+    assert!(
+        !cmd.args.iter().any(|a| a.contains("-open-drain")),
+        "srst must not pass -open-drain flag"
+    );
 }
 
 #[test]

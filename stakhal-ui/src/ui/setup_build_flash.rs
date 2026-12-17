@@ -1213,22 +1213,28 @@ fn resolve_ui_flash_command(
             return None;
         }
     };
-    match plan.steps.first() {
-        Some(stakhal_core::adapter::Step::Command(spec)) if plan.is_command_only() => {
-            Some(spec.clone())
-        }
-        _ => {
-            let msg = "This flash method requires the headless agent (plan contains GPIO/serial steps not executed by the desktop UI).";
-            append_log_text(&widgets.build_log_view, &format!("[FLASH] {msg}"));
-            update_build_status(
-                &widgets.lbl_build_status,
-                "HEADLESS ONLY",
-                StatusKind::Error,
-            );
-            widgets.toast_overlay.add_toast(adw::Toast::new(msg));
-            finish_build_pipeline_idle(state, widgets);
-            None
-        }
+    let cmd_spec = if plan.has_gpio_steps() {
+        None
+    } else {
+        plan.steps.iter().find_map(|s| match s {
+            stakhal_core::adapter::Step::Command(spec) => Some(spec.clone()),
+            _ => None,
+        })
+    };
+
+    if let Some(spec) = cmd_spec {
+        Some(spec)
+    } else {
+        let msg = "This flash method requires the headless agent (plan contains GPIO/serial steps not executed by the desktop UI).";
+        append_log_text(&widgets.build_log_view, &format!("[FLASH] {msg}"));
+        update_build_status(
+            &widgets.lbl_build_status,
+            "HEADLESS ONLY",
+            StatusKind::Error,
+        );
+        widgets.toast_overlay.add_toast(adw::Toast::new(msg));
+        finish_build_pipeline_idle(state, widgets);
+        None
     }
 }
 

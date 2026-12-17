@@ -599,8 +599,45 @@ impl ProjectAdapter for Stm32CubeAdapter {
             }
         };
 
+        let baud = profile.serial_baud.unwrap_or(115_200);
+        let expect_prefix = match detect_target_from_project_dir(project_dir) {
+            Some(t) => t.serial_prefix().to_string(),
+            None => "AA_BUILD:".to_string(),
+        };
+        let post_timeout_ms = profile.banner_timeout_ms.unwrap_or(5000);
+
         FlashPlan {
-            steps: vec![Step::Command(cmd)],
+            steps: vec![
+                Step::SerialConfig {
+                    baud,
+                    data_bits: 8,
+                    parity: Parity::None,
+                    stop_bits: 1,
+                },
+                Step::PollCommand {
+                    send: "BUILD".to_string(),
+                    expect_prefix: expect_prefix.clone(),
+                    timeout_ms: 2000,
+                    interval_ms: 300,
+                },
+                Step::SerialSend {
+                    text: "STOP".to_string(),
+                },
+                Step::SerialRelease,
+                Step::Command(cmd),
+                Step::SerialConfig {
+                    baud,
+                    data_bits: 8,
+                    parity: Parity::None,
+                    stop_bits: 1,
+                },
+                Step::PollCommand {
+                    send: "BUILD".to_string(),
+                    expect_prefix,
+                    timeout_ms: post_timeout_ms,
+                    interval_ms: 300,
+                },
+            ],
             cleanup: Vec::new(),
         }
     }

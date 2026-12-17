@@ -490,7 +490,12 @@ args = ["--reset", "write", "{ARTIFACT}", "0x08000000"]
         resolve_effective_plans(&adapter, &dir, &profile, artifact, Some(&explicit_manifest));
 
     assert_eq!(exp_build.commands, make_builtin_build.commands);
-    assert_eq!(exp_flash, make_builtin_flash);
+    let builtin_cmd = make_builtin_flash
+        .steps
+        .iter()
+        .find(|s| matches!(s, stakhal_core::adapter::Step::Command(_)))
+        .expect("builtin SWD plan must include Command step");
+    assert_eq!(exp_flash.steps, vec![builtin_cmd.clone()]);
 
     let _ = fs::remove_dir_all(&dir);
 }
