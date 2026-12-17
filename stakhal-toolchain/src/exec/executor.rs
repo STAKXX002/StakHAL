@@ -25,6 +25,7 @@ pub struct ExecEnv<'a> {
     pub serial_allowlist: Vec<String>,
     pub banner_prefixes: Vec<String>,
     pub allow_unresponsive: bool,
+    pub skip_if_banner_equals: Option<String>,
     pub cancel: CancelToken,
     pub lock_path: Option<PathBuf>,
 }
@@ -44,6 +45,7 @@ impl<'a> ExecEnv<'a> {
             serial_allowlist: default_serial_allowlist(),
             banner_prefixes: vec!["AA_BUILD:".to_string(), "STAKHAL_BUILD:".to_string()],
             allow_unresponsive: false,
+            skip_if_banner_equals: None,
             cancel: CancelToken::new(),
             lock_path: None,
         }
@@ -538,6 +540,7 @@ pub fn execute_flash_plan(
     let mut preflight_banner: Option<String> = None;
     let mut post_flash_banner: Option<String> = None;
     let mut post_flash_banner_kind: Option<BannerKind> = None;
+    let mut skipped_as_current = false;
     let mut seen_flash_cmd = false;
     #[cfg(feature = "uart-bootloader")]
     let mut last_serial_release_idx: Option<usize> = None;
@@ -675,6 +678,24 @@ pub fn execute_flash_plan(
 
             step_res?;
             steps_executed += 1;
+
+            if !seen_flash_cmd {
+                if let (Some(expected), Some(actual)) = (
+                    guard.env.skip_if_banner_equals.as_deref(),
+                    preflight_banner.as_deref(),
+                ) {
+                    if actual.trim() == expected.trim() {
+                        skipped_as_current = true;
+                        guard.events.emit(ExecEvent::FlashSkippedAsCurrent {
+                            banner: actual.to_string(),
+                        });
+                        if guard.env.serial_backend.is_open() {
+                            let _ = guard.env.serial_backend.close();
+                        }
+                        break;
+                    }
+                }
+            }
         }
         Ok(())
     })();
@@ -691,6 +712,7 @@ pub fn execute_flash_plan(
                 preflight_banner,
                 post_flash_banner,
                 post_flash_banner_kind,
+                skipped_as_current,
                 elapsed_ms: plan_start.elapsed().as_millis() as u64,
             })
         }

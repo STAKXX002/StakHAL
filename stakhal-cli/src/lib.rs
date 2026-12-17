@@ -1,11 +1,19 @@
 use clap::ValueEnum;
 use serde::Serialize;
 use stakhal_core::adapter::{
-    load_manifest_from_dir, resolve_adapter_with_manifest, resolve_effective_plans,
-    validate_flash_plan, AdapterProfile, AdapterRegistry, BannerSpec, BuildPlan, DetectionOutcome,
-    FlashPlan, ProjectAdapter, ProjectManifest, ResolvedAdapterSelection, Step,
+    classify_banner_with_prefixes, load_manifest_from_dir, merge_profile_with_manifest,
+    resolve_adapter_with_manifest, resolve_effective_plans, validate_flash_plan, AdapterProfile,
+    AdapterRegistry, BannerKind, BannerSpec, BuildPlan, DetectionOutcome, FlashPlan,
+    ProjectAdapter, ProjectManifest, ResolvedAdapterSelection, Step,
 };
 use stakhal_toolchain::builder::{detect_build_system, resolve_artifact_for_build_plan};
+use stakhal_toolchain::exec::{
+    default_serial_allowlist, execute_flash_plan, CancelToken, CommandRunner, EventSink, ExecEnv,
+    ExecError, ExecEvent, ExecReport, OutputStream, RealCommandRunner, SerialBackend,
+    SerialportBackend,
+};
+#[cfg(feature = "uart-bootloader")]
+use stakhal_toolchain::exec::{GpioBackend, GpioCdevBackend, GpioLineMap};
 use stakhal_toolchain::makefile::ArtifactResolution;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -540,4 +548,524 @@ pub fn plan_command(
     }
 
     CliExitCode::Ok
+}
+
+/// Options for [`flash_command`] / [`flash_command_with_backends`].
+#[derive(Debug, Default, Clone)]
+pub struct FlashOptions {
+    pub artifact: Option<PathBuf>,
+    pub programmer: Option<String>,
+    pub method: Option<String>,
+    pub expect: Option<String>,
+    pub skip_if_current: bool,
+    pub allow_unresponsive: bool,
+    pub allow_dirty: bool,
+    pub dry_run: bool,
+    pub lock_path: Option<PathBuf>,
+    pub json: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct BuildStepJsonEvent {
+    event: &'static str,
+    phase: &'static str,
+    command: String,
+    stream: Option<OutputStream>,
+    line: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct BuildDoneJsonEvent {
+    event: &'static str,
+    adapter_id: String,
+    artifact: String,
+}
+
+#[derive(Debug, Serialize)]
+struct FlashResultJsonEvent {
+    event: &'static str,
+    adapter_id: String,
+    artifact: String,
+    skipped_as_current: bool,
+    preflight_banner: Option<String>,
+    post_flash_banner: Option<String>,
+    post_flash_banner_kind: Option<BannerKind>,
+    flash_attempts: u32,
+    elapsed_ms: u64,
+}
+
+struct CliEventSink<'a> {
+    json: bool,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+}
+
+impl<'a> CliEventSink<'a> {
+    fn human_target(&mut self) -> &mut dyn Write {
+        if self.json {
+            self.err
+        } else {
+            self.out
+        }
+    }
+}
+
+impl EventSink for CliEventSink<'_> {
+    fn emit(&mut self, event: ExecEvent) {
+        if self.json {
+            emit_json_line(self.out, &event);
+        }
+        let target = self.human_target();
+        match &event {
+            ExecEvent::PlanStarted { total_steps, .. } => {
+                let _ = writeln!(target, "Starting flash plan ({total_steps} steps)...");
+            }
+            ExecEvent::StepStarted {
+                index,
+                in_cleanup,
+                description,
+            } => {
+                let label = if *in_cleanup { "cleanup" } else { "step" };
+                let _ = writeln!(target, "[{label}:{index}] {description}");
+            }
+            ExecEvent::StepFinished {
+                index,
+                in_cleanup,
+                success,
+                elapsed_ms,
+                ..
+            } => {
+                if !*success {
+                    let label = if *in_cleanup { "cleanup" } else { "step" };
+                    let _ = writeln!(target, "[{label}:{index}] FAILED ({elapsed_ms} ms)");
+                }
+            }
+            ExecEvent::HookStarted { phase, command, .. } => {
+                let _ = writeln!(target, "[hook:{phase:?}] {command}");
+            }
+            ExecEvent::FlashAttempt {
+                attempt,
+                max_attempts,
+                method,
+            } => {
+                let _ = writeln!(target, "Flash attempt {attempt}/{max_attempts} ({method})");
+            }
+            ExecEvent::CommandOutput { stream, line } => {
+                let prefix = match stream {
+                    OutputStream::Stdout => "out",
+                    OutputStream::Stderr => "err",
+                };
+                let _ = writeln!(target, "  [{prefix}] {line}");
+            }
+            ExecEvent::BannerCaptured { line, kind } => {
+                let _ = writeln!(target, "Captured banner ({kind:?}): {line}");
+            }
+            ExecEvent::FlashSkippedAsCurrent { banner } => {
+                let _ = writeln!(target, "Firmware already matches expected banner: {banner}");
+            }
+            ExecEvent::PlanFinished {
+                success,
+                elapsed_ms,
+            } => {
+                let _ = writeln!(
+                    target,
+                    "Flash plan finished (success={success}, {elapsed_ms} ms)"
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn build_command(
+    project: &Path,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> CliExitCode {
+    let runner = RealCommandRunner;
+    build_command_with_runner(project, json, &runner, out, err)
+}
+
+pub fn build_command_with_runner(
+    project: &Path,
+    json: bool,
+    runner: &dyn CommandRunner,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> CliExitCode {
+    let loaded = match load_project(project, &PlanOverrides::default(), json, out, err) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+
+    let profile = AdapterProfile::default();
+    let placeholder_art = loaded.project_dir.join("build/firmware.bin");
+    let (build_plan, _, _) = resolve_effective_plans(
+        loaded.adapter.as_ref(),
+        &loaded.project_dir,
+        &profile,
+        &placeholder_art,
+        loaded.manifest.as_ref(),
+    );
+
+    let cancel = CancelToken::new();
+    let mut cmds: Vec<(&'static str, _)> = build_plan
+        .configure_commands
+        .iter()
+        .map(|c| ("configure", c.clone()))
+        .collect();
+    for c in &build_plan.commands {
+        cmds.push(("build", c.clone()));
+    }
+
+    if cmds.is_empty() {
+        return emit_error(
+            CliExitCode::InvalidInput,
+            "resolved build plan has no commands",
+            json,
+            out,
+            err,
+        );
+    }
+
+    for (phase, spec) in cmds {
+        let cmd_str = spec.display_command();
+        if json {
+            emit_json_line(
+                out,
+                &BuildStepJsonEvent {
+                    event: "build_command_started",
+                    phase,
+                    command: cmd_str.clone(),
+                    stream: None,
+                    line: None,
+                },
+            );
+            let _ = writeln!(err, "[{phase}] {cmd_str}");
+        } else {
+            let _ = writeln!(out, "[{phase}] {cmd_str}");
+        }
+
+        let mut on_line = |stream: OutputStream, line: &str| {
+            if json {
+                emit_json_line(
+                    out,
+                    &BuildStepJsonEvent {
+                        event: "build_output",
+                        phase,
+                        command: cmd_str.clone(),
+                        stream: Some(stream),
+                        line: Some(line.to_string()),
+                    },
+                );
+                let _ = writeln!(err, "  {line}");
+            } else {
+                let _ = writeln!(out, "  {line}");
+            }
+        };
+
+        match runner.run(&spec, &cancel, &mut on_line) {
+            Ok(status) if status.success => {}
+            Ok(status) => {
+                return emit_error(
+                    CliExitCode::Other,
+                    &format!(
+                        "build command '{cmd_str}' exited with code {:?}",
+                        status.code
+                    ),
+                    json,
+                    out,
+                    err,
+                );
+            }
+            Err(e) => {
+                return emit_error(
+                    CliExitCode::Other,
+                    &format!("build command '{cmd_str}' failed: {e}"),
+                    json,
+                    out,
+                    err,
+                );
+            }
+        }
+    }
+
+    let artifact = resolve_artifact_path(
+        &loaded.project_dir,
+        loaded.adapter.as_ref(),
+        loaded.manifest.as_ref(),
+        None,
+    );
+    if json {
+        emit_json_line(
+            out,
+            &BuildDoneJsonEvent {
+                event: "build_finished",
+                adapter_id: loaded.adapter.id().to_string(),
+                artifact: artifact.display().to_string(),
+            },
+        );
+        let _ = writeln!(err, "Build complete: {}", artifact.display());
+    } else {
+        let _ = writeln!(out, "Build complete: {}", artifact.display());
+    }
+
+    CliExitCode::Ok
+}
+
+pub fn flash_command(
+    project: &Path,
+    opts: &FlashOptions,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> CliExitCode {
+    let runner = RealCommandRunner;
+    let mut serial = SerialportBackend::new();
+    #[cfg(feature = "uart-bootloader")]
+    {
+        let parsed_gpio = load_manifest_from_dir(project).ok().flatten();
+        let mut gpio_opt = parsed_gpio.as_ref().map(|p| {
+            let lines = GpioLineMap {
+                boot0: p.manifest.gpio.boot0,
+                nrst: p.manifest.gpio.nrst,
+                motor_power: p.manifest.gpio.motor_power,
+            };
+            let chip = p
+                .manifest
+                .gpio
+                .chip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("/dev/gpiochip0");
+            if let Ok(idx) = chip.parse::<u32>() {
+                GpioCdevBackend::from_chip_index(idx, lines)
+            } else if chip.starts_with('/') {
+                GpioCdevBackend::new(chip, lines)
+            } else {
+                GpioCdevBackend::new(format!("/dev/{chip}"), lines)
+            }
+        });
+        let gpio_ref = gpio_opt.as_mut().map(|g| g as &mut dyn GpioBackend);
+        flash_command_with_backends(project, opts, &runner, &mut serial, gpio_ref, out, err)
+    }
+    #[cfg(not(feature = "uart-bootloader"))]
+    {
+        flash_command_with_backends(project, opts, &runner, &mut serial, out, err)
+    }
+}
+
+pub fn flash_command_with_backends<'a>(
+    project: &Path,
+    opts: &FlashOptions,
+    runner: &'a dyn CommandRunner,
+    serial: &'a mut dyn SerialBackend,
+    #[cfg(feature = "uart-bootloader")] gpio: Option<&'a mut dyn GpioBackend>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> CliExitCode {
+    if opts.skip_if_current && opts.expect.is_none() {
+        return emit_error(
+            CliExitCode::InvalidInput,
+            "--skip-if-current requires --expect BANNER",
+            opts.json,
+            out,
+            err,
+        );
+    }
+
+    let overrides = PlanOverrides {
+        artifact: opts.artifact.clone(),
+        programmer: opts.programmer.clone(),
+        method: opts.method.clone(),
+    };
+    let loaded = match load_project(project, &overrides, opts.json, out, err) {
+        Ok(l) => l,
+        Err(code) => return code,
+    };
+
+    let artifact = resolve_artifact_path(
+        &loaded.project_dir,
+        loaded.adapter.as_ref(),
+        loaded.manifest.as_ref(),
+        opts.artifact.as_deref(),
+    );
+    let profile = AdapterProfile::default();
+    let (_, flash_plan, banner_spec) = resolve_effective_plans(
+        loaded.adapter.as_ref(),
+        &loaded.project_dir,
+        &profile,
+        &artifact,
+        loaded.manifest.as_ref(),
+    );
+
+    if let Err(e) = validate_flash_plan(&flash_plan) {
+        return emit_error(
+            CliExitCode::InvalidInput,
+            &format!("invalid flash plan: {e}"),
+            opts.json,
+            out,
+            err,
+        );
+    }
+
+    if opts.dry_run {
+        let formatted = format_flash_plan_steps(&flash_plan, loaded.adapter.id(), &artifact);
+        if opts.json {
+            emit_json_line(
+                out,
+                &PlanJsonEvent {
+                    event: "dry_run_plan",
+                    kind: "flash",
+                    adapter_id: loaded.adapter.id(),
+                    artifact: artifact.display().to_string(),
+                    build_plan: None,
+                    flash_plan: Some(&flash_plan),
+                    banner_spec: &banner_spec,
+                },
+            );
+            let _ = writeln!(err, "{formatted}");
+        } else {
+            let _ = writeln!(out, "{formatted}");
+        }
+        return CliExitCode::Ok;
+    }
+
+    let eff_profile = merge_profile_with_manifest(&profile, loaded.manifest.as_ref());
+    let serial_port = eff_profile
+        .serial_port
+        .unwrap_or_else(|| "/dev/serial0".to_string());
+
+    let mut env = ExecEnv {
+        command_runner: runner,
+        serial_backend: serial,
+        #[cfg(feature = "uart-bootloader")]
+        gpio_backend: gpio,
+        serial_port,
+        serial_allowlist: default_serial_allowlist(),
+        banner_prefixes: banner_spec.prefixes.clone(),
+        allow_unresponsive: opts.allow_unresponsive,
+        skip_if_banner_equals: if opts.skip_if_current {
+            opts.expect.clone()
+        } else {
+            None
+        },
+        cancel: CancelToken::new(),
+        lock_path: opts.lock_path.clone(),
+    };
+
+    let mut sink = CliEventSink {
+        json: opts.json,
+        out,
+        err,
+    };
+
+    let report: ExecReport = match execute_flash_plan(&flash_plan, &mut env, &mut sink) {
+        Ok(r) => r,
+        Err(exec_err) => {
+            let code = map_exec_error_to_exit(&exec_err);
+            return emit_error(code, &exec_err.to_string(), opts.json, out, err);
+        }
+    };
+
+    let prefixes_ref: Vec<&str> = banner_spec.prefixes.iter().map(String::as_str).collect();
+    if !report.skipped_as_current {
+        match &report.post_flash_banner {
+            Some(actual_banner) => {
+                let kind = report
+                    .post_flash_banner_kind
+                    .clone()
+                    .unwrap_or_else(|| classify_banner_with_prefixes(actual_banner, &prefixes_ref));
+                if matches!(kind, BannerKind::Dirty) && !opts.allow_dirty {
+                    return emit_error(
+                        CliExitCode::BannerRejected,
+                        &format!(
+                            "rejected dirty firmware banner '{actual_banner}' (pass --allow-dirty to override)"
+                        ),
+                        opts.json,
+                        out,
+                        err,
+                    );
+                }
+                if matches!(kind, BannerKind::Unknown) {
+                    return emit_error(
+                        CliExitCode::BannerRejected,
+                        &format!("unrecognized post-flash banner '{actual_banner}'"),
+                        opts.json,
+                        out,
+                        err,
+                    );
+                }
+                if let Some(ref expected) = opts.expect {
+                    if actual_banner.trim() != expected.trim() {
+                        return emit_error(
+                            CliExitCode::BannerRejected,
+                            &format!(
+                                "banner mismatch: expected '{}', got '{}'",
+                                expected.trim(),
+                                actual_banner.trim()
+                            ),
+                            opts.json,
+                            out,
+                            err,
+                        );
+                    }
+                }
+            }
+            None => {
+                if let Some(ref expected) = opts.expect {
+                    return emit_error(
+                        CliExitCode::BannerRejected,
+                        &format!(
+                            "expected post-flash banner '{}' but plan captured none",
+                            expected.trim()
+                        ),
+                        opts.json,
+                        out,
+                        err,
+                    );
+                }
+            }
+        }
+    }
+
+    if opts.json {
+        emit_json_line(
+            out,
+            &FlashResultJsonEvent {
+                event: "flash_result",
+                adapter_id: loaded.adapter.id().to_string(),
+                artifact: artifact.display().to_string(),
+                skipped_as_current: report.skipped_as_current,
+                preflight_banner: report.preflight_banner.clone(),
+                post_flash_banner: report.post_flash_banner.clone(),
+                post_flash_banner_kind: report.post_flash_banner_kind.clone(),
+                flash_attempts: report.flash_attempts,
+                elapsed_ms: report.elapsed_ms,
+            },
+        );
+    }
+
+    CliExitCode::Ok
+}
+
+fn map_exec_error_to_exit(err: &ExecError) -> CliExitCode {
+    match err {
+        ExecError::InvalidPlan(_) => CliExitCode::InvalidInput,
+        ExecError::CommandNotAllowed { .. }
+        | ExecError::LockHeld { .. }
+        | ExecError::FirmwareUnresponsive { .. } => CliExitCode::PolicyRefused,
+        ExecError::FlashFailed { .. } | ExecError::FlashInterrupted { .. } => {
+            CliExitCode::FlashFailed
+        }
+        ExecError::Cancelled
+        | ExecError::FeatureDisabled { .. }
+        | ExecError::CommandFailed { .. }
+        | ExecError::HookFailed { .. }
+        | ExecError::StepTimeout { .. }
+        | ExecError::SerialError(_)
+        | ExecError::GpioError(_)
+        | ExecError::Io(_) => CliExitCode::Other,
+    }
 }

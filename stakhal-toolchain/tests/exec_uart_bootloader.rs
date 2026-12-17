@@ -60,6 +60,7 @@ fn default_env<'a>(
         serial_allowlist: stakhal_toolchain::exec::default_serial_allowlist(),
         banner_prefixes: vec!["AA_BUILD:".to_string()],
         allow_unresponsive: false,
+        skip_if_banner_equals: None,
         cancel: CancelToken::new(),
         lock_path: Some(lock_path.to_path_buf()),
     }
@@ -378,6 +379,7 @@ fn uart_bootloader_failure_injected_at_every_step_always_cleans_up_gpio_and_afte
             serial_allowlist: stakhal_toolchain::exec::default_serial_allowlist(),
             banner_prefixes: vec!["AA_BUILD:".to_string()],
             allow_unresponsive: false,
+            skip_if_banner_equals: None,
             cancel,
             lock_path: Some(lock),
         };

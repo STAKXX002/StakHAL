@@ -139,6 +139,9 @@ pub enum ExecEvent {
         line: String,
         kind: BannerKind,
     },
+    FlashSkippedAsCurrent {
+        banner: String,
+    },
     PlanFinished {
         success: bool,
         elapsed_ms: u64,
@@ -251,6 +254,7 @@ pub struct ExecReport {
     pub preflight_banner: Option<String>,
     pub post_flash_banner: Option<String>,
     pub post_flash_banner_kind: Option<BannerKind>,
+    pub skipped_as_current: bool,
     pub elapsed_ms: u64,
 }
 

@@ -1,5 +1,8 @@
 use clap::{Parser, Subcommand};
-use stakhal_cli::{detect_command, plan_command, PlanKind, PlanOverrides};
+use stakhal_cli::{
+    build_command, detect_command, flash_command, plan_command, FlashOptions, PlanKind,
+    PlanOverrides,
+};
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -41,6 +44,49 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Build firmware according to the project's effective BuildPlan.
+    Build {
+        /// Path to the firmware project directory.
+        project: PathBuf,
+        /// Write machine-readable JSON events to stdout and human text to stderr.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate and execute a FlashPlan with safety allowlist, lock file, and banner verification.
+    Flash {
+        /// Path to the firmware project directory.
+        project: PathBuf,
+        /// Override firmware binary artifact path.
+        #[arg(long)]
+        artifact: Option<PathBuf>,
+        /// Flash programmer override (`st-flash`, `openocd-stlink`, `openocd-gpio`).
+        #[arg(long)]
+        programmer: Option<String>,
+        /// Flash method override (`swd`, `uart-bootloader`).
+        #[arg(long)]
+        method: Option<String>,
+        /// Require exact running banner match (for example `"AA_BUILD: v0.6.0"`).
+        #[arg(long)]
+        expect: Option<String>,
+        /// Exit 0 without flashing if preflight BUILD already matches `--expect`.
+        #[arg(long)]
+        skip_if_current: bool,
+        /// Continue flashing even if preflight BUILD receives no response.
+        #[arg(long)]
+        allow_unresponsive: bool,
+        /// Accept a post-flash banner carrying `-dirty`.
+        #[arg(long)]
+        allow_dirty: bool,
+        /// Print the validated plan and every step without acquiring locks or touching hardware.
+        #[arg(long)]
+        dry_run: bool,
+        /// Override exclusive flash lock file path.
+        #[arg(long)]
+        lock_file: Option<PathBuf>,
+        /// Write machine-readable JSON events to stdout and human text to stderr.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -66,6 +112,36 @@ fn main() -> ExitCode {
                 method,
             };
             plan_command(kind, &project, &overrides, json, &mut stdout, &mut stderr)
+        }
+        Commands::Build { project, json } => {
+            build_command(&project, json, &mut stdout, &mut stderr)
+        }
+        Commands::Flash {
+            project,
+            artifact,
+            programmer,
+            method,
+            expect,
+            skip_if_current,
+            allow_unresponsive,
+            allow_dirty,
+            dry_run,
+            lock_file,
+            json,
+        } => {
+            let opts = FlashOptions {
+                artifact,
+                programmer,
+                method,
+                expect,
+                skip_if_current,
+                allow_unresponsive,
+                allow_dirty,
+                dry_run,
+                lock_path: lock_file,
+                json,
+            };
+            flash_command(&project, &opts, &mut stdout, &mut stderr)
         }
     };
 
