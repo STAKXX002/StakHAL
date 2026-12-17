@@ -2,7 +2,7 @@ pub mod builder;
 pub mod flasher;
 pub mod git;
 pub mod hil_runner;
-pub mod makefile;
+pub use stakhal_toolchain::makefile;
 pub mod probe;
 pub mod runner;
 pub mod serial;
