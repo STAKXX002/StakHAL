@@ -12,9 +12,9 @@ pub use manifest::{
     load_manifest_from_dir, merge_profile_with_manifest, parse_manifest_str,
     resolve_adapter_with_manifest, resolve_effective_plans, resolve_gitignore_entries,
     resolve_header_path, ManifestBannerConfig, ManifestBuildConfig, ManifestCommand,
-    ManifestFlashConfig, ManifestGpioConfig, ManifestParseError, ManifestSerialConfig,
-    ManifestSwdGpioConfig, ManifestValidationError, ParsedManifest, ProjectManifest,
-    ResolvedAdapterSelection, MANIFEST_FILENAME,
+    ManifestFlashConfig, ManifestGpioConfig, ManifestHookEntry, ManifestHooksConfig,
+    ManifestParseError, ManifestSerialConfig, ManifestSwdGpioConfig, ManifestValidationError,
+    ParsedManifest, ProjectManifest, ResolvedAdapterSelection, MANIFEST_FILENAME,
 };
 pub use plans::{
     BannerSpec, BuildPlan, CommandSpec, FlashPlan, GpioAction, LogicalLine, Parity, Step,

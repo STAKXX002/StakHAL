@@ -88,6 +88,24 @@ pub struct ManifestSwdGpioConfig {
     pub srst: Option<u32>,
 }
 
+/// Declarative hook command entry inside `[hooks].before` or `[hooks].after`.
+/// Accepts either a command-line string (e.g. `"systemctl stop nest-api"`) or a `ManifestCommand` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManifestHookEntry {
+    CommandLine(String),
+    Spec(ManifestCommand),
+}
+
+/// `[hooks]` section of `stakhal.toml` for pre-flash and post-flash host commands.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ManifestHooksConfig {
+    #[serde(default)]
+    pub before: Vec<ManifestHookEntry>,
+    #[serde(default)]
+    pub after: Vec<ManifestHookEntry>,
+}
+
 /// `[banner]` section of `stakhal.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ManifestBannerConfig {
@@ -122,6 +140,8 @@ pub struct ProjectManifest {
     pub gpio: ManifestGpioConfig,
     #[serde(default)]
     pub swd_gpio: ManifestSwdGpioConfig,
+    #[serde(default)]
+    pub hooks: ManifestHooksConfig,
     #[serde(default)]
     pub banner: ManifestBannerConfig,
 }
@@ -294,6 +314,71 @@ fn check_absolute_glob_or_path(field: &str, raw: &str) -> Result<(), ManifestVal
     Ok(())
 }
 
+fn split_hook_command_line(raw: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+
+    for ch in raw.chars() {
+        if escape {
+            current.push(ch);
+            escape = false;
+            continue;
+        }
+        match ch {
+            '\\' if !in_single => {
+                escape = true;
+            }
+            '\'' if !in_double => {
+                in_single = !in_single;
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+            }
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+fn hook_entry_to_manifest_command(entry: &ManifestHookEntry) -> ManifestCommand {
+    match entry {
+        ManifestHookEntry::CommandLine(raw) => {
+            let mut tokens = split_hook_command_line(raw);
+            if tokens.is_empty() {
+                ManifestCommand::default()
+            } else {
+                let program = tokens.remove(0);
+                ManifestCommand {
+                    program,
+                    args: tokens,
+                    cwd: None,
+                    env: BTreeMap::new(),
+                }
+            }
+        }
+        ManifestHookEntry::Spec(cmd) => cmd.clone(),
+    }
+}
+
+fn validate_hook_list(
+    section: &str,
+    entries: &[ManifestHookEntry],
+) -> Result<(), ManifestValidationError> {
+    let cmds: Vec<ManifestCommand> = entries.iter().map(hook_entry_to_manifest_command).collect();
+    validate_command_list(section, &cmds)
+}
+
 fn validate_command_list(
     section: &str,
     commands: &[ManifestCommand],
@@ -350,6 +435,8 @@ impl ProjectManifest {
 
         validate_command_list("build", &self.build.commands)?;
         validate_command_list("flash", &self.flash.commands)?;
+        validate_hook_list("hooks.before", &self.hooks.before)?;
+        validate_hook_list("hooks.after", &self.hooks.after)?;
 
         if let Some(ref header_path) = self.header_path {
             let p = Path::new(header_path);
@@ -528,6 +615,7 @@ const KNOWN_TOP_KEYS: &[&str] = &[
     "serial",
     "gpio",
     "swd_gpio",
+    "hooks",
     "banner",
 ];
 const KNOWN_BUILD_KEYS: &[&str] = &["commands", "artifact_glob"];
@@ -542,6 +630,7 @@ const KNOWN_FLASH_KEYS: &[&str] = &[
 const KNOWN_SERIAL_KEYS: &[&str] = &["port", "baud"];
 const KNOWN_GPIO_KEYS: &[&str] = &["chip", "boot0", "nrst", "motor_power"];
 const KNOWN_SWD_GPIO_KEYS: &[&str] = &["chip", "swclk", "swdio", "srst"];
+const KNOWN_HOOKS_KEYS: &[&str] = &["before", "after"];
 const KNOWN_BANNER_KEYS: &[&str] = &["prefix", "prefixes", "regex", "timeout_ms"];
 const KNOWN_COMMAND_KEYS: &[&str] = &["program", "args", "cwd", "env"];
 
@@ -608,6 +697,15 @@ fn collect_unknown_key_warnings(root: &toml::Value) -> Vec<String> {
             KNOWN_SWD_GPIO_KEYS,
             &mut warnings,
         );
+    }
+    if let Some(hooks_tbl) = root_table.get("hooks").and_then(|v| v.as_table()) {
+        check_table_keys(hooks_tbl, Some("hooks"), KNOWN_HOOKS_KEYS, &mut warnings);
+        if let Some(before) = hooks_tbl.get("before") {
+            check_command_array_keys(before, "hooks.before", &mut warnings);
+        }
+        if let Some(after) = hooks_tbl.get("after") {
+            check_command_array_keys(after, "hooks.after", &mut warnings);
+        }
     }
     if let Some(banner_tbl) = root_table.get("banner").and_then(|v| v.as_table()) {
         check_table_keys(banner_tbl, Some("banner"), KNOWN_BANNER_KEYS, &mut warnings);
@@ -832,7 +930,7 @@ pub fn apply_manifest_to_build_plan(
 
 /// Apply `stakhal.toml` overrides on top of an adapter's base `FlashPlan`.
 pub fn apply_manifest_to_flash_plan(
-    base: FlashPlan,
+    mut base: FlashPlan,
     manifest: Option<&ProjectManifest>,
     project_dir: &Path,
     artifact: &Path,
@@ -841,6 +939,21 @@ pub fn apply_manifest_to_flash_plan(
     let Some(m) = manifest else {
         return base;
     };
+
+    let before_hooks: Vec<CommandSpec> = m
+        .hooks
+        .before
+        .iter()
+        .map(hook_entry_to_manifest_command)
+        .map(|c| manifest_cmd_to_spec(&c, project_dir, Some(artifact), profile))
+        .collect();
+    let after_hooks: Vec<CommandSpec> = m
+        .hooks
+        .after
+        .iter()
+        .map(hook_entry_to_manifest_command)
+        .map(|c| manifest_cmd_to_spec(&c, project_dir, Some(artifact), profile))
+        .collect();
 
     if !m.flash.commands.is_empty() {
         let default_timeout = if profile
@@ -866,9 +979,13 @@ pub fn apply_manifest_to_flash_plan(
         return FlashPlan {
             steps,
             cleanup: Vec::new(),
+            before_hooks,
+            after_hooks,
         };
     }
 
+    base.before_hooks = before_hooks;
+    base.after_hooks = after_hooks;
     base
 }
 

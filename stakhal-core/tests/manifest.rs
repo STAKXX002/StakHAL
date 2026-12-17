@@ -698,3 +698,48 @@ srst = 25
         })
     );
 }
+
+#[test]
+fn manifest_hooks_before_and_after_resolve_and_validate() {
+    let dir = temp_dir("hooks");
+    let parsed = parse_manifest_str(
+        r#"
+[hooks]
+before = ["systemctl stop nest-api", "echo 'stopping'"]
+after = ["systemctl start nest-api"]
+"#,
+    )
+    .unwrap();
+    assert!(parsed.warnings.is_empty());
+    parsed.manifest.validate().unwrap();
+
+    let adapter = Stm32CubeAdapter;
+    let profile = AdapterProfile::default();
+    let artifact = dir.join("build/fw.bin");
+    let (_, flash, _) =
+        resolve_effective_plans(&adapter, &dir, &profile, &artifact, Some(&parsed.manifest));
+    assert_eq!(flash.before_hooks.len(), 2);
+    assert_eq!(flash.before_hooks[0].program, "systemctl");
+    assert_eq!(flash.before_hooks[0].args, vec!["stop", "nest-api"]);
+    assert_eq!(flash.before_hooks[1].program, "echo");
+    assert_eq!(flash.before_hooks[1].args, vec!["stopping"]);
+    assert_eq!(flash.after_hooks.len(), 1);
+    assert_eq!(flash.after_hooks[0].program, "systemctl");
+    assert_eq!(flash.after_hooks[0].args, vec!["start", "nest-api"]);
+
+    // Empty hook string rejected
+    let empty_hook = parse_manifest_str(
+        r#"
+[hooks]
+before = ["   "]
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        empty_hook.manifest.validate(),
+        Err(ManifestValidationError::EmptyProgram { ref field })
+            if field == "hooks.before.commands[0].program"
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}

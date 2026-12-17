@@ -540,6 +540,7 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         action: GpioAction::ReleaseInput,
                     },
                 ],
+                ..Default::default()
             };
         }
 
@@ -652,6 +653,7 @@ impl ProjectAdapter for Stm32CubeAdapter {
                 },
             ],
             cleanup: Vec::new(),
+            ..Default::default()
         }
     }
 

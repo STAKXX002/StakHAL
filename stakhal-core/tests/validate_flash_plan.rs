@@ -16,6 +16,7 @@ fn sample_swd_plan() -> FlashPlan {
             PathBuf::from("/tmp/proj"),
         ))],
         cleanup: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -56,6 +57,7 @@ fn sample_uart_plan() -> FlashPlan {
                 action: GpioAction::ReleaseInput,
             },
         ],
+        ..Default::default()
     }
 }
 
@@ -70,6 +72,7 @@ fn empty_steps_fails() {
     let plan = FlashPlan {
         steps: Vec::new(),
         cleanup: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(validate_flash_plan(&plan), Err(PlanError::EmptySteps));
 }
@@ -236,6 +239,7 @@ fn serial_using_command_requires_serial_release() {
     let bare_cmd = FlashPlan {
         steps: vec![Step::Command(stm32flash_cmd.clone())],
         cleanup: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(
         validate_flash_plan(&bare_cmd),
@@ -255,6 +259,7 @@ fn serial_using_command_requires_serial_release() {
             Step::Command(stm32flash_cmd.clone()),
         ],
         cleanup: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(
         validate_flash_plan(&without_release),
@@ -275,6 +280,7 @@ fn serial_using_command_requires_serial_release() {
             Step::Command(stm32flash_cmd),
         ],
         cleanup: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(validate_flash_plan(&with_release), Ok(()));
 }

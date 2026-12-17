@@ -162,6 +162,10 @@ pub struct FlashPlan {
     pub steps: Vec<Step>,
     #[serde(default)]
     pub cleanup: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_hooks: Vec<CommandSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_hooks: Vec<CommandSpec>,
 }
 
 impl FlashPlan {
