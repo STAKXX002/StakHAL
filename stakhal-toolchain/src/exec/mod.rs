@@ -1,12 +1,16 @@
 pub mod executor;
 pub mod fakes;
 pub mod lock;
+#[cfg(feature = "serial")]
+pub mod serial_backend;
 pub mod serial_session;
 pub mod traits;
 pub mod types;
 
 pub use executor::{execute_flash_plan, ExecEnv};
 pub use lock::{FlashLock, DEFAULT_FLASH_LOCK_PATH};
+#[cfg(feature = "serial")]
+pub use serial_backend::SerialportBackend;
 pub use serial_session::SerialSession;
 #[cfg(feature = "uart-bootloader")]
 pub use traits::GpioBackend;
