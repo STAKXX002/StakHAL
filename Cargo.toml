@@ -4,6 +4,7 @@ members = [
     "stakhal-core",
     "stakhal-toolchain",
     "stakhal-ui",
+    "stakhal-cli",
 ]
 
 
