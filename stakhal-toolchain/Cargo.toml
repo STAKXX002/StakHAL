@@ -7,7 +7,7 @@ edition = "2021"
 default = []
 serial = ["dep:serialport"]
 uart-bootloader = []
-gpio-cdev = []
+gpio-cdev = ["uart-bootloader", "dep:gpiocdev"]
 
 [dependencies]
 stakhal-core = { path = "../stakhal-core" }
@@ -17,6 +17,7 @@ thiserror = "1.0"
 regex = "1.13"
 libc = "0.2"
 serialport = { version = "4.10", default-features = false, optional = true }
+gpiocdev = { version = "0.8", optional = true }
 
 [dev-dependencies]
 tempfile = "3"

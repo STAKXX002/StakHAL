@@ -158,9 +158,11 @@ pub struct FakeSerialBackend {
     pub stale_before_drain: VecDeque<String>,
     pub trace: Option<CallLog>,
     pub fail_open: Option<String>,
+    pub fail_open_on_call: Option<usize>,
     pub fail_close: Option<String>,
     pub fail_write_on_call: Option<usize>,
     pub fail_read_on_call: Option<usize>,
+    open_count: usize,
     write_count: usize,
     read_count: usize,
 }
@@ -194,7 +196,11 @@ impl FakeSerialBackend {
 
 impl SerialBackend for FakeSerialBackend {
     fn open(&mut self, settings: &SerialSettings) -> Result<(), ExecError> {
+        self.open_count += 1;
         self.record(format!("serial:open:{}:{}", settings.port, settings.baud));
+        if self.fail_open_on_call == Some(self.open_count) {
+            return Err(ExecError::SerialError("injected open failure".to_string()));
+        }
         if let Some(ref msg) = self.fail_open {
             return Err(ExecError::SerialError(msg.clone()));
         }

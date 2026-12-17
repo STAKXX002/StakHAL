@@ -83,6 +83,18 @@ impl FlashLock {
     }
 }
 
+#[cfg(unix)]
+impl Drop for FlashLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // Unlock explicitly before closing the fd so a concurrent fork/exec window
+        // cannot temporarily keep the advisory lock alive on a pre-exec duplicate.
+        unsafe {
+            libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

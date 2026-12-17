@@ -7,11 +7,11 @@ use crate::exec::types::{
     default_serial_allowlist, CancelToken, EventSink, ExecError, ExecEvent, ExecReport, HookPhase,
     SerialSettings,
 };
-#[cfg(feature = "uart-bootloader")]
-use stakhal_core::adapter::GpioAction;
 use stakhal_core::adapter::{
     classify_banner_with_prefixes, validate_flash_plan, BannerKind, CommandSpec, FlashPlan, Step,
 };
+#[cfg(feature = "uart-bootloader")]
+use stakhal_core::adapter::{GpioAction, Parity};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -301,6 +301,92 @@ fn run_swd_flash_command(
     })
 }
 
+#[cfg(feature = "uart-bootloader")]
+fn run_uart_flash_command(
+    spec: &CommandSpec,
+    entry_steps: &[Step],
+    serial_settings: Option<&SerialSettings>,
+    env: &mut ExecEnv<'_>,
+    events: &mut dyn EventSink,
+    attempts_out: &mut u32,
+) -> Result<(), ExecError> {
+    const MAX_ATTEMPTS: u32 = 3;
+    let mut last_reason = String::new();
+    let drain_settings = serial_settings.cloned().unwrap_or_else(|| SerialSettings {
+        port: env.serial_port.clone(),
+        baud: 115_200,
+        data_bits: 8,
+        parity: Parity::None,
+        stop_bits: 1,
+    });
+
+    for attempt in 1..=MAX_ATTEMPTS {
+        if env.cancel.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
+        *attempts_out = attempt;
+        events.emit(ExecEvent::FlashAttempt {
+            attempt,
+            max_attempts: MAX_ATTEMPTS,
+            method: "uart-bootloader".to_string(),
+        });
+
+        let mut write_started = false;
+        let mut on_line = |stream, line: &str| {
+            if line.contains("Write to memory") {
+                write_started = true;
+            }
+            events.emit(ExecEvent::CommandOutput {
+                stream,
+                line: line.to_string(),
+            });
+        };
+
+        let attempt_err = match env.command_runner.run(spec, &env.cancel, &mut on_line) {
+            Ok(status) if status.success => return Ok(()),
+            Ok(status) => format!(
+                "'{}' exited with code {:?}",
+                spec.display_command(),
+                status.code
+            ),
+            Err(ExecError::Cancelled) => return Err(ExecError::Cancelled),
+            Err(ExecError::StepTimeout { step, timeout_ms }) => {
+                format!("'{step}' timed out after {timeout_ms} ms")
+            }
+            Err(err) => err.to_string(),
+        };
+
+        if write_started {
+            return Err(ExecError::FlashInterrupted {
+                message: attempt_err,
+            });
+        }
+        last_reason = attempt_err;
+
+        if attempt < MAX_ATTEMPTS {
+            // Drain stale serial bytes before re-entering the ROM bootloader so sync can succeed.
+            env.serial_backend.open(&drain_settings)?;
+            let drain_res = env.serial_backend.drain();
+            let close_res = env.serial_backend.close();
+            drain_res?;
+            close_res?;
+
+            for entry_step in entry_steps {
+                if env.cancel.is_cancelled() {
+                    return Err(ExecError::Cancelled);
+                }
+                run_non_flash_step(entry_step, env, events)?;
+            }
+        }
+    }
+
+    Err(ExecError::FlashFailed {
+        may_be_unbootable: false,
+        attempts: MAX_ATTEMPTS,
+        message: last_reason,
+    })
+}
+
 fn run_non_flash_step(
     step: &Step,
     env: &mut ExecEnv<'_>,
@@ -453,6 +539,10 @@ pub fn execute_flash_plan(
     let mut post_flash_banner: Option<String> = None;
     let mut post_flash_banner_kind: Option<BannerKind> = None;
     let mut seen_flash_cmd = false;
+    #[cfg(feature = "uart-bootloader")]
+    let mut last_serial_release_idx: Option<usize> = None;
+    #[cfg(feature = "uart-bootloader")]
+    let mut last_serial_settings: Option<SerialSettings> = None;
 
     let body_res: Result<(), ExecError> = (|| {
         for (idx, hook) in guard.plan.before_hooks.iter().enumerate() {
@@ -485,10 +575,39 @@ pub fn execute_flash_plan(
             if matches!(step, Step::Command(_)) {
                 seen_flash_cmd = true;
             }
+            #[cfg(feature = "uart-bootloader")]
+            if let Step::SerialConfig {
+                baud,
+                data_bits,
+                parity,
+                stop_bits,
+            } = step
+            {
+                last_serial_settings = Some(SerialSettings {
+                    port: guard.env.serial_port.clone(),
+                    baud: *baud,
+                    data_bits: *data_bits,
+                    parity: *parity,
+                    stop_bits: *stop_bits,
+                });
+            }
 
             let step_res = match step {
                 Step::Command(spec) if !is_uart_plan => {
                     run_swd_flash_command(spec, guard.env, guard.events, &mut flash_attempts)
+                }
+                #[cfg(feature = "uart-bootloader")]
+                Step::Command(spec) if is_uart_plan => {
+                    let entry_start = last_serial_release_idx.map_or(0, |i| i + 1);
+                    let entry_steps = &guard.plan.steps[entry_start..idx];
+                    run_uart_flash_command(
+                        spec,
+                        entry_steps,
+                        last_serial_settings.as_ref(),
+                        guard.env,
+                        guard.events,
+                        &mut flash_attempts,
+                    )
                 }
                 Step::PollCommand {
                     send,
@@ -539,6 +658,11 @@ pub fn execute_flash_plan(
                 }
                 other => run_non_flash_step(other, guard.env, guard.events),
             };
+
+            #[cfg(feature = "uart-bootloader")]
+            if matches!(step, Step::SerialRelease) && step_res.is_ok() {
+                last_serial_release_idx = Some(idx);
+            }
 
             let elapsed_ms = step_start.elapsed().as_millis() as u64;
             guard.events.emit(ExecEvent::StepFinished {
