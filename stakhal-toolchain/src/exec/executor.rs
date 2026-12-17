@@ -245,6 +245,59 @@ fn run_hook(
     }
 }
 
+fn run_swd_flash_command(
+    spec: &CommandSpec,
+    env: &mut ExecEnv<'_>,
+    events: &mut dyn EventSink,
+    attempts_out: &mut u32,
+) -> Result<(), ExecError> {
+    const MAX_ATTEMPTS: u32 = 3;
+    let mut last_reason = String::new();
+
+    for attempt in 1..=MAX_ATTEMPTS {
+        if env.cancel.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
+        *attempts_out = attempt;
+        events.emit(ExecEvent::FlashAttempt {
+            attempt,
+            max_attempts: MAX_ATTEMPTS,
+            method: "swd".to_string(),
+        });
+
+        let mut on_line = |stream, line: &str| {
+            events.emit(ExecEvent::CommandOutput {
+                stream,
+                line: line.to_string(),
+            });
+        };
+
+        match env.command_runner.run(spec, &env.cancel, &mut on_line) {
+            Ok(status) if status.success => return Ok(()),
+            Ok(status) => {
+                last_reason = format!(
+                    "'{}' exited with code {:?}",
+                    spec.display_command(),
+                    status.code
+                );
+            }
+            Err(ExecError::Cancelled) => return Err(ExecError::Cancelled),
+            Err(ExecError::StepTimeout { step, timeout_ms }) => {
+                last_reason = format!("'{step}' timed out after {timeout_ms} ms");
+            }
+            Err(err) => {
+                last_reason = err.to_string();
+            }
+        }
+    }
+
+    Err(ExecError::FlashFailed {
+        may_be_unbootable: true,
+        attempts: MAX_ATTEMPTS,
+        message: last_reason,
+    })
+}
+
 fn run_non_flash_step(
     step: &Step,
     env: &mut ExecEnv<'_>,
@@ -389,6 +442,7 @@ pub fn execute_flash_plan(
 
     let mut guard = CleanupGuard::new(plan, env, events, plan_start);
 
+    let is_uart_plan = plan.has_gpio_steps();
     let mut before_hooks_executed = 0usize;
     let mut steps_executed = 0usize;
     let mut flash_attempts = 0u32;
@@ -427,10 +481,12 @@ pub fn execute_flash_plan(
 
             if matches!(step, Step::Command(_)) {
                 seen_flash_cmd = true;
-                flash_attempts += 1;
             }
 
             let step_res = match step {
+                Step::Command(spec) if !is_uart_plan => {
+                    run_swd_flash_command(spec, guard.env, guard.events, &mut flash_attempts)
+                }
                 Step::PollCommand {
                     send,
                     expect_prefix,
@@ -628,8 +684,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let trace = new_call_log();
         let runner = FakeCommandRunner::with_trace(trace.clone());
-        runner.push_result(FakeCommandResult::ok()); // before hook
-        runner.push_result(FakeCommandResult::fail(2)); // main step fails
+        runner.set_program_result("flash", FakeCommandResult::fail(2));
         let mut serial = FakeSerialBackend::with_trace(trace.clone());
         let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
         env.lock_path = Some(dir.path().join("flash.lock"));
@@ -643,12 +698,100 @@ mod tests {
         };
 
         let err = execute_flash_plan(&plan, &mut env, &mut sink).unwrap_err();
-        assert!(matches!(err, ExecError::CommandFailed { .. }));
+        assert!(matches!(
+            err,
+            ExecError::FlashFailed {
+                may_be_unbootable: true,
+                attempts: 3,
+                ..
+            }
+        ));
 
         let recorded = trace.lock().unwrap().clone();
         assert_eq!(
             recorded,
-            vec!["cmd:before", "cmd:flash", "cmd:cleanup", "cmd:after"]
+            vec![
+                "cmd:before",
+                "cmd:flash",
+                "cmd:flash",
+                "cmd:flash",
+                "cmd:cleanup",
+                "cmd:after",
+            ]
         );
+    }
+
+    #[test]
+    fn swd_retry_succeeds_on_attempt_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace = new_call_log();
+        let runner = FakeCommandRunner::with_trace(trace.clone());
+        runner.push_result(FakeCommandResult::fail(1));
+        runner.push_result(FakeCommandResult::ok());
+        let mut serial = FakeSerialBackend::with_trace(trace.clone());
+        let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
+        env.lock_path = Some(dir.path().join("flash.lock"));
+        let mut sink = VecEventSink::default();
+
+        let plan = FlashPlan {
+            steps: vec![Step::Command(CommandSpec::new("st-flash", vec![], "."))],
+            ..Default::default()
+        };
+
+        let report = execute_flash_plan(&plan, &mut env, &mut sink).unwrap();
+        assert_eq!(report.flash_attempts, 2);
+        assert_eq!(runner.recorded_calls().len(), 2);
+    }
+
+    #[test]
+    fn swd_timeout_counts_as_attempt_and_real_runner_kills_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = crate::exec::RealCommandRunner;
+        let mut serial = FakeSerialBackend::new();
+        let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
+        env.lock_path = Some(dir.path().join("flash.lock"));
+        let mut sink = VecEventSink::default();
+
+        // Single-attempt direct runner test: kills `sleep 10` after 1s
+        let spec = CommandSpec::new("sleep", vec!["10".into()], ".").with_timeout_s(1);
+        let cancel = CancelToken::new();
+        let start = Instant::now();
+        let mut lines = Vec::new();
+        let err = runner
+            .run(&spec, &cancel, &mut |_, l| lines.push(l.to_string()))
+            .unwrap_err();
+        assert!(matches!(err, ExecError::StepTimeout { .. }));
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "process should be killed promptly on timeout"
+        );
+
+        // FakeCommandRunner timeout inside execute_flash_plan counts toward 3 SWD attempts
+        let fake_runner = FakeCommandRunner::new();
+        fake_runner.set_program_result(
+            "openocd",
+            FakeCommandResult::Timeout {
+                stdout: vec!["erasing...".into()],
+                stderr: vec![],
+            },
+        );
+        let mut env2 = ExecEnv::new(&fake_runner, &mut serial, "/dev/serial0");
+        env2.lock_path = Some(dir.path().join("flash2.lock"));
+        let plan = FlashPlan {
+            steps: vec![Step::Command(
+                CommandSpec::new("openocd", vec![], ".").with_timeout_s(180),
+            )],
+            ..Default::default()
+        };
+        let err2 = execute_flash_plan(&plan, &mut env2, &mut sink).unwrap_err();
+        assert!(matches!(
+            err2,
+            ExecError::FlashFailed {
+                may_be_unbootable: true,
+                attempts: 3,
+                ..
+            }
+        ));
+        assert_eq!(fake_runner.recorded_calls().len(), 3);
     }
 }
