@@ -1,7 +1,7 @@
 pub use stakhal_toolchain::builder;
 pub use stakhal_toolchain::flasher;
 pub mod git;
-pub mod hil_runner;
+pub use stakhal_toolchain::hil_runner;
 pub use stakhal_toolchain::makefile;
 pub use stakhal_toolchain::probe;
 pub use stakhal_toolchain::runner;
