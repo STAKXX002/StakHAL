@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use stakhal_cli::{
-    build_command, detect_command, flash_command, plan_command, FlashOptions, PlanKind,
-    PlanOverrides,
+    banner_command, build_command, detect_command, flash_command, plan_command, BannerOptions,
+    FlashOptions, PlanKind, PlanOverrides,
 };
 use std::io;
 use std::path::PathBuf;
@@ -87,6 +87,30 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Query and classify the running firmware banner over serial (`BUILD`).
+    Banner {
+        /// Serial device path (for example `/dev/serial0` or `/dev/ttyACM0`).
+        #[arg(long)]
+        port: String,
+        /// Serial baud rate.
+        #[arg(long, default_value_t = 115_200)]
+        baud: u32,
+        /// Require exact banner match (for example `"AA_BUILD: v0.6.0"`).
+        #[arg(long)]
+        expect: Option<String>,
+        /// Banner line prefix expected in reply to `BUILD`.
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Poll timeout in milliseconds.
+        #[arg(long, default_value_t = 5_000)]
+        timeout_ms: u32,
+        /// Accept a banner carrying `-dirty`.
+        #[arg(long)]
+        allow_dirty: bool,
+        /// Write machine-readable JSON events to stdout and human text to stderr.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -142,6 +166,26 @@ fn main() -> ExitCode {
                 json,
             };
             flash_command(&project, &opts, &mut stdout, &mut stderr)
+        }
+        Commands::Banner {
+            port,
+            baud,
+            expect,
+            prefix,
+            timeout_ms,
+            allow_dirty,
+            json,
+        } => {
+            let opts = BannerOptions {
+                port,
+                baud,
+                expect,
+                prefix,
+                timeout_ms,
+                allow_dirty,
+                json,
+            };
+            banner_command(&opts, &mut stdout, &mut stderr)
         }
     };
 

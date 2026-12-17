@@ -3,14 +3,14 @@ use serde::Serialize;
 use stakhal_core::adapter::{
     classify_banner_with_prefixes, load_manifest_from_dir, merge_profile_with_manifest,
     resolve_adapter_with_manifest, resolve_effective_plans, validate_flash_plan, AdapterProfile,
-    AdapterRegistry, BannerKind, BannerSpec, BuildPlan, DetectionOutcome, FlashPlan,
+    AdapterRegistry, BannerKind, BannerSpec, BuildPlan, DetectionOutcome, FlashPlan, Parity,
     ProjectAdapter, ProjectManifest, ResolvedAdapterSelection, Step,
 };
 use stakhal_toolchain::builder::{detect_build_system, resolve_artifact_for_build_plan};
 use stakhal_toolchain::exec::{
     default_serial_allowlist, execute_flash_plan, CancelToken, CommandRunner, EventSink, ExecEnv,
     ExecError, ExecEvent, ExecReport, OutputStream, RealCommandRunner, SerialBackend,
-    SerialportBackend,
+    SerialSession, SerialSettings, SerialportBackend,
 };
 #[cfg(feature = "uart-bootloader")]
 use stakhal_toolchain::exec::{GpioBackend, GpioCdevBackend, GpioLineMap};
@@ -973,44 +973,13 @@ pub fn flash_command_with_backends<'a>(
     if !report.skipped_as_current {
         match &report.post_flash_banner {
             Some(actual_banner) => {
-                let kind = report
-                    .post_flash_banner_kind
-                    .clone()
-                    .unwrap_or_else(|| classify_banner_with_prefixes(actual_banner, &prefixes_ref));
-                if matches!(kind, BannerKind::Dirty) && !opts.allow_dirty {
-                    return emit_error(
-                        CliExitCode::BannerRejected,
-                        &format!(
-                            "rejected dirty firmware banner '{actual_banner}' (pass --allow-dirty to override)"
-                        ),
-                        opts.json,
-                        out,
-                        err,
-                    );
-                }
-                if matches!(kind, BannerKind::Unknown) {
-                    return emit_error(
-                        CliExitCode::BannerRejected,
-                        &format!("unrecognized post-flash banner '{actual_banner}'"),
-                        opts.json,
-                        out,
-                        err,
-                    );
-                }
-                if let Some(ref expected) = opts.expect {
-                    if actual_banner.trim() != expected.trim() {
-                        return emit_error(
-                            CliExitCode::BannerRejected,
-                            &format!(
-                                "banner mismatch: expected '{}', got '{}'",
-                                expected.trim(),
-                                actual_banner.trim()
-                            ),
-                            opts.json,
-                            out,
-                            err,
-                        );
-                    }
+                if let Err((code, msg)) = validate_captured_banner(
+                    actual_banner,
+                    &prefixes_ref,
+                    opts.expect.as_deref(),
+                    opts.allow_dirty,
+                ) {
+                    return emit_error(code, &msg, opts.json, out, err);
                 }
             }
             None => {
@@ -1048,6 +1017,171 @@ pub fn flash_command_with_backends<'a>(
     }
 
     CliExitCode::Ok
+}
+
+/// Options for [`banner_command`] / [`banner_command_with_backend`].
+#[derive(Debug, Clone)]
+pub struct BannerOptions {
+    pub port: String,
+    pub baud: u32,
+    pub expect: Option<String>,
+    pub prefix: Option<String>,
+    pub timeout_ms: u32,
+    pub allow_dirty: bool,
+    pub json: bool,
+}
+
+impl Default for BannerOptions {
+    fn default() -> Self {
+        Self {
+            port: "/dev/serial0".to_string(),
+            baud: 115_200,
+            expect: None,
+            prefix: None,
+            timeout_ms: 5_000,
+            allow_dirty: false,
+            json: false,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct BannerJsonEvent {
+    event: &'static str,
+    port: String,
+    baud: u32,
+    banner: String,
+    kind: BannerKind,
+    matched_expect: Option<bool>,
+}
+
+pub fn validate_captured_banner(
+    actual_banner: &str,
+    prefixes: &[&str],
+    expect: Option<&str>,
+    allow_dirty: bool,
+) -> Result<BannerKind, (CliExitCode, String)> {
+    let kind = classify_banner_with_prefixes(actual_banner, prefixes);
+    if matches!(kind, BannerKind::Dirty) && !allow_dirty {
+        return Err((
+            CliExitCode::BannerRejected,
+            format!(
+                "rejected dirty firmware banner '{actual_banner}' (pass --allow-dirty to override)"
+            ),
+        ));
+    }
+    if matches!(kind, BannerKind::Unknown) {
+        return Err((
+            CliExitCode::BannerRejected,
+            format!("unrecognized firmware banner '{actual_banner}'"),
+        ));
+    }
+    if let Some(expected) = expect {
+        if actual_banner.trim() != expected.trim() {
+            return Err((
+                CliExitCode::BannerRejected,
+                format!(
+                    "banner mismatch: expected '{}', got '{}'",
+                    expected.trim(),
+                    actual_banner.trim()
+                ),
+            ));
+        }
+    }
+    Ok(kind)
+}
+
+pub fn banner_command(
+    opts: &BannerOptions,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> CliExitCode {
+    let mut serial = SerialportBackend::new();
+    banner_command_with_backend(opts, &mut serial, out, err)
+}
+
+pub fn banner_command_with_backend(
+    opts: &BannerOptions,
+    serial: &mut dyn SerialBackend,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> CliExitCode {
+    let settings = SerialSettings {
+        port: opts.port.clone(),
+        baud: opts.baud,
+        data_bits: 8,
+        parity: Parity::None,
+        stop_bits: 1,
+    };
+    let allowlist = default_serial_allowlist();
+    let cancel = CancelToken::new();
+    let prefix = opts.prefix.as_deref().unwrap_or("AA_BUILD:");
+    let mut sink = CliEventSink {
+        json: opts.json,
+        out,
+        err,
+    };
+
+    let poll_res = {
+        let mut session = match SerialSession::open(serial, &settings, &allowlist) {
+            Ok(s) => s,
+            Err(e) => {
+                let code = map_exec_error_to_exit(&e);
+                return emit_error(code, &e.to_string(), opts.json, out, err);
+            }
+        };
+        session.poll_command("BUILD", prefix, opts.timeout_ms, 300, &cancel, &mut sink)
+    };
+    if serial.is_open() {
+        let _ = serial.close();
+    }
+
+    let banner = match poll_res {
+        Ok(line) => line,
+        Err(e) => {
+            let code = map_exec_error_to_exit(&e);
+            return emit_error(code, &e.to_string(), opts.json, out, err);
+        }
+    };
+
+    let mut prefixes: Vec<&str> = vec![prefix];
+    for p in ["AA_BUILD:", "STAKHAL_BUILD:"] {
+        if !prefixes.contains(&p) {
+            prefixes.push(p);
+        }
+    }
+
+    let classification =
+        validate_captured_banner(&banner, &prefixes, opts.expect.as_deref(), opts.allow_dirty);
+
+    let kind_for_report = classify_banner_with_prefixes(&banner, &prefixes);
+    let matched_expect = opts
+        .expect
+        .as_deref()
+        .map(|exp| banner.trim() == exp.trim());
+
+    if opts.json {
+        emit_json_line(
+            out,
+            &BannerJsonEvent {
+                event: "banner",
+                port: opts.port.clone(),
+                baud: opts.baud,
+                banner: banner.clone(),
+                kind: kind_for_report.clone(),
+                matched_expect,
+            },
+        );
+        let _ = writeln!(err, "Banner: {banner} ({kind_for_report:?})");
+    } else {
+        let _ = writeln!(out, "Banner: {banner}");
+        let _ = writeln!(out, "Kind: {kind_for_report:?}");
+    }
+
+    match classification {
+        Ok(_) => CliExitCode::Ok,
+        Err((code, msg)) => emit_error(code, &msg, opts.json, out, err),
+    }
 }
 
 fn map_exec_error_to_exit(err: &ExecError) -> CliExitCode {
