@@ -8,28 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Ecosystem-agnostic adapter architecture in `stakhal-core::adapter`: `ProjectAdapter`, `AdapterRegistry` (with ranked `Confidence` and explicit `DetectionOutcome::Ambiguous` tie reporting), pure-data `CommandSpec`, `BuildPlan`, `FlashPlan` (`Step::{Command, Gpio, Delay, SerialConfig, SerialSend, ExpectSerial}`), and `validate_flash_plan`.
-- `Stm32CubeAdapter` wrapping existing target detection, `.ioc` + source IR loading, golden-tested SWD (`st-flash`) and Make/CMake/Ninja build plans, plus a validated `uart-bootloader` (`stm32flash`) flash plan.
-- Firmware boot banner classifier (`classify_banner` -> `BannerKind::{Release, Dev, Dirty, Unknown}`).
-- Optional per-repository `stakhal.toml` manifest parser, typed `ManifestValidationError` checks (`EmptyProgram`, `NonexistentAbsolutePath`, `InvalidRegex`, `UnknownAdapter`, `DuplicateGpioLine`, `MissingUartBootloaderField`), unknown-key warnings, precedence resolution, and documented [examples/stakhal.toml](examples/stakhal.toml).
-- UI integration displaying detected adapter + confidence badge in the main status bar and showing a headless-agent required message for non-command flash plans (such as `uart-bootloader`).
+- Headless `stakhal-toolchain` workspace crate containing GTK-free build, flash, probe discovery, serial parsing, Git snapshot, traceability, HIL runner, and the validated `FlashPlan` executor (`CommandRunner`, `SerialBackend`, `GpioBackend`, `SerialSession`, `FlashLock`).
+- Feature-gated `SerialportBackend` (`serial` feature, `default-features = false` without `libudev`) and `GpioCdevBackend` (`uart-bootloader` + `gpio-cdev` features using pure-Rust `gpiocdev`) with 3-attempt sync retry and `ExecError::FlashInterrupted` guard once `"Write to memory"` begins.
+- Headless `stakhal-cli` binary crate (`detect`, `plan`, `build`, `flash`, `banner`) with `--dry-run`, `--skip-if-current`, `--allow-unresponsive`, `--allow-dirty`, `--json` streaming events, and documented automation exit codes (`0/1/2/3/4/5`).
+- Manifest & STM32 adapter support for `flash.programmer` (`st-flash`, `openocd-stlink`, `openocd-gpio`), `flash.timeout_s`, `[swd_gpio]` pin validation, `[hooks] before/after`, `Step::SerialRelease`, and `Step::PollCommand` with serial-allowlist and release-before-command validation.
+- CI job building and uploading `stakhal-cli` for `aarch64-unknown-linux-gnu` via `gcc-aarch64-linux-gnu` (`.cargo/config.toml`).
+- Desktop Serial Monitor banner classification routed through `classify_banner` and active adapter `BannerSpec`, supporting release tags (`refs/tags/<tag>^{commit}`), `git describe` strings, dirty flags, bare hashes, and `branch=<name>` metadata.
 
-## [0.6.0] - 2026-12-11
-# Changelog
-
-All notable changes to this project will be documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## [Unreleased]
-
-### Added
-- Ecosystem-agnostic adapter architecture in `stakhal-core::adapter`: `ProjectAdapter`, `AdapterRegistry` (with ranked `Confidence` and explicit `DetectionOutcome::Ambiguous` tie reporting), pure-data `CommandSpec`, `BuildPlan`, `FlashPlan` (`Step::{Command, Gpio, Delay, SerialConfig, SerialSend, ExpectSerial}`), and `validate_flash_plan`.
-- `Stm32CubeAdapter` wrapping existing target detection, `.ioc` + source IR loading, golden-tested SWD (`st-flash`) and Make/CMake/Ninja build plans, plus a validated `uart-bootloader` (`stm32flash`) flash plan.
-- Firmware boot banner classifier (`classify_banner` -> `BannerKind::{Release, Dev, Dirty, Unknown}`).
-- Optional per-repository `stakhal.toml` manifest parser, typed `ManifestValidationError` checks (`EmptyProgram`, `NonexistentAbsolutePath`, `InvalidRegex`, `UnknownAdapter`, `DuplicateGpioLine`, `MissingUartBootloaderField`), unknown-key warnings, precedence resolution, and documented [examples/stakhal.toml](examples/stakhal.toml).
-- UI integration displaying detected adapter + confidence badge in the main status bar and showing a headless-agent required message for non-command flash plans (such as `uart-bootloader`).
+### Changed
+- Default STM32Cube SWD `FlashPlan` now performs `BUILD` preflight, optional `STOP`, `SerialRelease`, flash command, serial reopen, and `BUILD` polling verification while preserving the byte-identical `st-flash` command; updated `uart-bootloader` plan to drive `Boot0` low before post-flash reset.
 
 ## [0.6.0] - 2026-12-11
 
