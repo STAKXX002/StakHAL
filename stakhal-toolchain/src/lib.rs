@@ -1,6 +1,7 @@
 //! GTK-free build, flash, probe, serial, git, and HIL runner toolchain for StakHAL.
 
 pub mod builder;
+pub mod exec;
 pub mod flasher;
 pub mod git;
 pub mod hil_runner;
