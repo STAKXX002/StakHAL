@@ -843,15 +843,23 @@ pub fn apply_manifest_to_flash_plan(
     };
 
     if !m.flash.commands.is_empty() {
+        let default_timeout = if profile
+            .flash_programmer
+            .as_deref()
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("openocd-gpio"))
+        {
+            180
+        } else {
+            60
+        };
+        let timeout_s = profile.flash_timeout_s.unwrap_or(default_timeout);
         let steps = m
             .flash
             .commands
             .iter()
             .map(|c| {
                 let mut spec = manifest_cmd_to_spec(c, project_dir, Some(artifact), profile);
-                if let Some(timeout_s) = profile.flash_timeout_s {
-                    spec.timeout_s = Some(timeout_s);
-                }
+                spec.timeout_s = Some(timeout_s);
                 Step::Command(spec)
             })
             .collect();

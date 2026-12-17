@@ -523,24 +523,84 @@ impl ProjectAdapter for Stm32CubeAdapter {
             };
         }
 
-        let mut args = Vec::new();
-        if let Some(ref serial) = profile.probe_serial {
-            if !serial.is_empty() {
-                args.push("--serial".to_string());
-                args.push(serial.clone());
+        let programmer = profile
+            .flash_programmer
+            .as_deref()
+            .unwrap_or("st-flash")
+            .trim()
+            .to_ascii_lowercase();
+
+        let cmd = match programmer.as_str() {
+            "openocd-stlink" => {
+                let timeout_s = profile.flash_timeout_s.unwrap_or(60);
+                CommandSpec::new(
+                    "openocd",
+                    vec![
+                        "-f".to_string(),
+                        "interface/stlink.cfg".to_string(),
+                        "-f".to_string(),
+                        "target/stm32f4x.cfg".to_string(),
+                        "-c".to_string(),
+                        format!(
+                            "program {} verify reset exit {}",
+                            artifact.display(),
+                            STM32_FLASH_BASE_ADDR
+                        ),
+                    ],
+                    project_dir,
+                )
+                .with_timeout_s(timeout_s)
             }
-        }
-        args.push("--reset".to_string());
-        args.push("write".to_string());
-        args.push(artifact.display().to_string());
-        args.push(STM32_FLASH_BASE_ADDR.to_string());
+            "openocd-gpio" => {
+                let timeout_s = profile.flash_timeout_s.unwrap_or(180);
+                let gpio = profile.swd_gpio.unwrap_or_default();
+                CommandSpec::new(
+                    "openocd",
+                    vec![
+                        "-c".to_string(),
+                        "adapter driver linuxgpiod".to_string(),
+                        "-c".to_string(),
+                        format!("adapter gpio swclk {} -chip {}", gpio.swclk, gpio.chip),
+                        "-c".to_string(),
+                        format!("adapter gpio swdio {} -chip {}", gpio.swdio, gpio.chip),
+                        "-c".to_string(),
+                        format!("adapter gpio srst {} -chip {}", gpio.srst, gpio.chip),
+                        "-c".to_string(),
+                        "transport select swd".to_string(),
+                        "-f".to_string(),
+                        "target/stm32f4x.cfg".to_string(),
+                        "-c".to_string(),
+                        "reset_config srst_only srst_open_drain".to_string(),
+                        "-c".to_string(),
+                        format!(
+                            "program {} verify reset exit {}",
+                            artifact.display(),
+                            STM32_FLASH_BASE_ADDR
+                        ),
+                    ],
+                    project_dir,
+                )
+                .with_timeout_s(timeout_s)
+            }
+            _ => {
+                let timeout_s = profile.flash_timeout_s.unwrap_or(60);
+                let mut args = Vec::new();
+                if let Some(ref serial) = profile.probe_serial {
+                    if !serial.is_empty() {
+                        args.push("--serial".to_string());
+                        args.push(serial.clone());
+                    }
+                }
+                args.push("--reset".to_string());
+                args.push("write".to_string());
+                args.push(artifact.display().to_string());
+                args.push(STM32_FLASH_BASE_ADDR.to_string());
+                CommandSpec::new("st-flash", args, project_dir).with_timeout_s(timeout_s)
+            }
+        };
 
         FlashPlan {
-            steps: vec![Step::Command(CommandSpec::new(
-                "st-flash",
-                args,
-                project_dir,
-            ))],
+            steps: vec![Step::Command(cmd)],
             cleanup: Vec::new(),
         }
     }
