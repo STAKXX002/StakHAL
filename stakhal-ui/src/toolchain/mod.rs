@@ -3,7 +3,7 @@ pub mod flasher;
 pub mod git;
 pub mod hil_runner;
 pub use stakhal_toolchain::makefile;
-pub mod probe;
+pub use stakhal_toolchain::probe;
 pub use stakhal_toolchain::runner;
 pub mod serial;
 pub mod traceability;
