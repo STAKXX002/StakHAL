@@ -1,0 +1,10 @@
+Adapter: stm32-cube
+Artifact: <PROJECT>/build/demo.bin
+Steps (7):
+  [0] SerialConfig: 115200 8None1
+  [1] PollCommand: send="BUILD" expect_prefix="AA_BUILD:" timeout=2000ms interval=300ms
+  [2] SerialSend: "STOP"
+  [3] SerialRelease
+  [4] Command: st-flash --reset write <PROJECT>/build/demo.bin 0x08000000 (timeout 60s)
+  [5] SerialConfig: 115200 8None1
+  [6] PollCommand: send="BUILD" expect_prefix="AA_BUILD:" timeout=5000ms interval=300ms

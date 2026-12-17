@@ -155,6 +155,7 @@ pub struct FakeSerialBackend {
     pub open_settings: Option<SerialSettings>,
     pub tx_writes: Vec<Vec<u8>>,
     pub rx_queue: VecDeque<String>,
+    pub rx_on_open: Vec<(usize, String)>,
     pub stale_before_drain: VecDeque<String>,
     pub trace: Option<CallLog>,
     pub fail_open: Option<String>,
@@ -183,6 +184,10 @@ impl FakeSerialBackend {
         self.rx_queue.push_back(line.into());
     }
 
+    pub fn push_rx_for_open(&mut self, open_number: usize, line: impl Into<String>) {
+        self.rx_on_open.push((open_number, line.into()));
+    }
+
     pub fn push_stale_line(&mut self, line: impl Into<String>) {
         self.stale_before_drain.push_back(line.into());
     }
@@ -205,6 +210,12 @@ impl SerialBackend for FakeSerialBackend {
             return Err(ExecError::SerialError(msg.clone()));
         }
         self.open_settings = Some(settings.clone());
+        let open_num = self.open_count;
+        for (n, line) in &self.rx_on_open {
+            if *n == open_num {
+                self.rx_queue.push_back(line.clone());
+            }
+        }
         Ok(())
     }
 
