@@ -148,3 +148,122 @@ fn expect_serial_zero_timeout_and_invalid_regex_fail() {
         );
     }
 }
+
+#[test]
+fn poll_command_allowlist_and_timeouts_enforced() {
+    let mut plan = sample_swd_plan();
+    plan.steps.insert(
+        0,
+        Step::PollCommand {
+            send: "BUILD".to_string(),
+            expect_prefix: "AA_BUILD:".to_string(),
+            timeout_ms: 2000,
+            interval_ms: 300,
+        },
+    );
+    assert_eq!(validate_flash_plan(&plan), Ok(()));
+
+    // Disallowed command rejected
+    let mut disallowed = sample_swd_plan();
+    disallowed.steps.insert(
+        0,
+        Step::PollCommand {
+            send: "OPEN".to_string(),
+            expect_prefix: "OK".to_string(),
+            timeout_ms: 2000,
+            interval_ms: 300,
+        },
+    );
+    assert_eq!(
+        validate_flash_plan(&disallowed),
+        Err(PlanError::CommandNotAllowed {
+            command: "OPEN".to_string()
+        })
+    );
+
+    // Zero timeout_ms rejected
+    let mut zero_timeout = sample_swd_plan();
+    zero_timeout.steps.insert(
+        0,
+        Step::PollCommand {
+            send: "BUILD".to_string(),
+            expect_prefix: "AA_BUILD:".to_string(),
+            timeout_ms: 0,
+            interval_ms: 300,
+        },
+    );
+    assert_eq!(
+        validate_flash_plan(&zero_timeout),
+        Err(PlanError::ZeroPollTimeout {
+            command: "BUILD".to_string()
+        })
+    );
+
+    // Zero interval_ms rejected
+    let mut zero_interval = sample_swd_plan();
+    zero_interval.steps.insert(
+        0,
+        Step::PollCommand {
+            send: "BUILD".to_string(),
+            expect_prefix: "AA_BUILD:".to_string(),
+            timeout_ms: 2000,
+            interval_ms: 0,
+        },
+    );
+    assert_eq!(
+        validate_flash_plan(&zero_interval),
+        Err(PlanError::ZeroPollInterval {
+            command: "BUILD".to_string()
+        })
+    );
+}
+
+#[test]
+fn serial_using_command_requires_serial_release() {
+    let stm32flash_cmd = CommandSpec::new(
+        "stm32flash",
+        vec![
+            "-b".into(),
+            "115200".into(),
+            "-w".into(),
+            "fw.bin".into(),
+            "-v".into(),
+            "/dev/serial0".into(),
+        ],
+        PathBuf::from("/tmp/proj"),
+    );
+
+    let without_release = FlashPlan {
+        steps: vec![
+            Step::SerialConfig {
+                baud: 115200,
+                data_bits: 8,
+                parity: Parity::None,
+                stop_bits: 1,
+            },
+            Step::Command(stm32flash_cmd.clone()),
+        ],
+        cleanup: Vec::new(),
+    };
+    assert_eq!(
+        validate_flash_plan(&without_release),
+        Err(PlanError::SerialNotReleasedBeforeCommand {
+            program: "stm32flash".to_string()
+        })
+    );
+
+    let with_release = FlashPlan {
+        steps: vec![
+            Step::SerialConfig {
+                baud: 115200,
+                data_bits: 8,
+                parity: Parity::None,
+                stop_bits: 1,
+            },
+            Step::SerialRelease,
+            Step::Command(stm32flash_cmd),
+        ],
+        cleanup: Vec::new(),
+    };
+    assert_eq!(validate_flash_plan(&with_release), Ok(()));
+}

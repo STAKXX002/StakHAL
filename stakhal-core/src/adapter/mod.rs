@@ -25,4 +25,7 @@ pub use traits::{
     AdapterError, AdapterProfile, Confidence, DetectionResult, HardwareModel, ProjectAdapter,
     SwdGpioConfig,
 };
-pub use validate::{validate_flash_plan, validate_regex_pattern, PlanError};
+pub use validate::{
+    command_uses_serial_port, validate_flash_plan, validate_flash_plan_with_allowlist,
+    validate_regex_pattern, PlanError, DEFAULT_SERIAL_ALLOWLIST,
+};

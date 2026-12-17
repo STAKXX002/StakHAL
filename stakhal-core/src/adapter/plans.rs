@@ -137,8 +137,15 @@ pub enum Step {
         parity: Parity,
         stop_bits: u8,
     },
+    SerialRelease,
     SerialSend {
         text: String,
+    },
+    PollCommand {
+        send: String,
+        expect_prefix: String,
+        timeout_ms: u32,
+        interval_ms: u32,
     },
     ExpectSerial {
         pattern: String,
@@ -166,5 +173,13 @@ impl FlashPlan {
                 .iter()
                 .chain(self.cleanup.iter())
                 .all(|s| matches!(s, Step::Command(_)))
+    }
+
+    /// Return `true` when any step in `steps` or `cleanup` drives GPIO hardware lines.
+    pub fn has_gpio_steps(&self) -> bool {
+        self.steps
+            .iter()
+            .chain(self.cleanup.iter())
+            .any(|s| matches!(s, Step::Gpio { .. }))
     }
 }
