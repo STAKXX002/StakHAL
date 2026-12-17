@@ -1,4 +1,4 @@
-pub mod builder;
+pub use stakhal_toolchain::builder;
 pub use stakhal_toolchain::flasher;
 pub mod git;
 pub mod hil_runner;

@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::toolchain::makefile::{find_bin_files_in_dir, ArtifactResolution};
-use crate::toolchain::runner::{get_make_jobs_flag, is_executable_on_path};
+use crate::makefile::{find_bin_files_in_dir, ArtifactResolution};
+use crate::runner::{get_make_jobs_flag, is_executable_on_path};
 use stakhal_core::adapter::{
     resolve_effective_plans, AdapterProfile, BuildPlan, CommandSpec, ProjectAdapter,
     ProjectManifest, Stm32BuildSystem, Stm32CubeAdapter,
