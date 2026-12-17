@@ -5,5 +5,5 @@ pub use stakhal_toolchain::hil_runner;
 pub use stakhal_toolchain::makefile;
 pub use stakhal_toolchain::probe;
 pub use stakhal_toolchain::runner;
-pub mod serial;
+pub use stakhal_toolchain::serial;
 pub use stakhal_toolchain::traceability;

@@ -1,6 +1,13 @@
+#[cfg(feature = "serial")]
 use serialport::{available_ports, SerialPortType};
+#[cfg(feature = "serial")]
 use std::io::{Read, Write};
-use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::Sender;
+#[cfg(feature = "serial")]
+use std::sync::mpsc::{channel, Receiver};
+#[cfg(any(feature = "serial", test))]
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+#[cfg(feature = "serial")]
 use std::thread;
 use std::time::Duration;
 
@@ -38,6 +45,7 @@ pub struct ActiveSerialSession {
 
 /// Enumerate available serial ports on the host system.
 /// USB serial ports (e.g. ST-Link VCP /dev/ttyACM*, /dev/ttyUSB*) are sorted first.
+#[cfg(feature = "serial")]
 pub fn enumerate_serial_ports() -> Vec<SerialPortInfo> {
     let mut result = Vec::new();
 
@@ -170,6 +178,7 @@ pub fn process_incoming_bytes(
 /// Enqueue an RX data line on a bounded channel without blocking the serial worker thread.
 /// When the channel is full, incoming lines are dropped and counted until space frees up,
 /// at which point a single summary line is emitted before continuing.
+#[cfg(any(feature = "serial", test))]
 pub(crate) fn send_rx_data_nonblocking(
     event_tx: &SyncSender<SerialRxEvent>,
     line: String,
@@ -202,6 +211,7 @@ pub(crate) fn send_rx_data_nonblocking(
 
 /// Connects to a serial port in a background worker thread.
 /// Returns the session handle (for sending commands) and a bounded event receiver.
+#[cfg(feature = "serial")]
 pub fn spawn_serial_connection(
     port_name: String,
     baud_rate: u32,
@@ -315,6 +325,7 @@ mod tests {
         assert!(COMMON_BAUD_RATES.contains(&921600));
     }
 
+    #[cfg(feature = "serial")]
     #[test]
     fn test_enumerate_ports_executes_without_panic() {
         let ports = enumerate_serial_ports();
