@@ -884,6 +884,7 @@ dependencies = [
 name = "stakhal-toolchain"
 version = "0.6.0"
 dependencies = [
+ "libc",
  "regex",
  "serde",
  "serde_json",

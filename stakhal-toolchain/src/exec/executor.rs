@@ -1,3 +1,4 @@
+use crate::exec::lock::{FlashLock, DEFAULT_FLASH_LOCK_PATH};
 use crate::exec::serial_session::SerialSession;
 #[cfg(feature = "uart-bootloader")]
 use crate::exec::traits::GpioBackend;
@@ -372,6 +373,12 @@ pub fn execute_flash_plan(
         });
     }
 
+    let lock_path = env
+        .lock_path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_FLASH_LOCK_PATH));
+    let _flash_lock = FlashLock::acquire(&lock_path)?;
+
     let plan_start = Instant::now();
     events.emit(ExecEvent::PlanStarted {
         total_steps: plan.steps.len(),
@@ -540,10 +547,12 @@ mod tests {
 
     #[test]
     fn invalid_plan_is_refused_before_any_backend_call() {
+        let dir = tempfile::tempdir().unwrap();
         let trace = new_call_log();
         let runner = FakeCommandRunner::with_trace(trace.clone());
         let mut serial = FakeSerialBackend::with_trace(trace.clone());
         let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
+        env.lock_path = Some(dir.path().join("flash.lock"));
         let mut sink = VecEventSink::default();
 
         let empty = FlashPlan::default();
@@ -554,11 +563,36 @@ mod tests {
     }
 
     #[test]
-    fn happy_path_runs_before_hooks_steps_cleanup_and_after_hooks_in_order() {
+    fn lock_contention_refuses_to_start_before_any_backend_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("flash.lock");
+        let _held = FlashLock::acquire(&lock_path).unwrap();
+
         let trace = new_call_log();
         let runner = FakeCommandRunner::with_trace(trace.clone());
         let mut serial = FakeSerialBackend::with_trace(trace.clone());
         let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
+        env.lock_path = Some(lock_path);
+        let mut sink = VecEventSink::default();
+
+        let plan = FlashPlan {
+            steps: vec![Step::Command(CommandSpec::new("st-flash", vec![], "."))],
+            ..Default::default()
+        };
+        let err = execute_flash_plan(&plan, &mut env, &mut sink).unwrap_err();
+        assert!(matches!(err, ExecError::LockHeld { .. }));
+        assert!(trace.lock().unwrap().is_empty());
+        assert!(sink.events.is_empty());
+    }
+
+    #[test]
+    fn happy_path_runs_before_hooks_steps_cleanup_and_after_hooks_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let trace = new_call_log();
+        let runner = FakeCommandRunner::with_trace(trace.clone());
+        let mut serial = FakeSerialBackend::with_trace(trace.clone());
+        let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
+        env.lock_path = Some(dir.path().join("flash.lock"));
         let mut sink = VecEventSink::default();
 
         let plan = FlashPlan {
@@ -591,12 +625,14 @@ mod tests {
 
     #[test]
     fn failure_mid_steps_still_runs_cleanup_and_after_hooks() {
+        let dir = tempfile::tempdir().unwrap();
         let trace = new_call_log();
         let runner = FakeCommandRunner::with_trace(trace.clone());
         runner.push_result(FakeCommandResult::ok()); // before hook
         runner.push_result(FakeCommandResult::fail(2)); // main step fails
         let mut serial = FakeSerialBackend::with_trace(trace.clone());
         let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
+        env.lock_path = Some(dir.path().join("flash.lock"));
         let mut sink = VecEventSink::default();
 
         let plan = FlashPlan {
