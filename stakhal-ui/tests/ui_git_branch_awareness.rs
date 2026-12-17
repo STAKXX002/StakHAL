@@ -288,5 +288,51 @@ fn test_git_branch_awareness_end_to_end_and_nonblocking() {
         .text()
         .contains("Board is running a different build"));
 
+    // Tag current feat/serial-link commit and verify release + git-describe banners match through BannerSpec
+    run_git(&temp_dir, &["tag", "v0.7.0"]);
+    let feat_hash = state
+        .borrow()
+        .project
+        .borrow()
+        .loaded_git_context
+        .as_ref()
+        .unwrap()
+        .short_hash
+        .clone();
+    let spec = {
+        let st = state.borrow();
+        let proj = st.project.borrow();
+        let adapter = proj
+            .selected_adapter_id
+            .as_deref()
+            .and_then(|id| proj.adapter_registry.get(id));
+        stakhal_ui::toolchain::traceability::resolve_active_banner_spec(
+            adapter.as_deref(),
+            proj.project_manifest.as_ref(),
+        )
+    };
+    for banner_line in [
+        "AA_BUILD: v0.7.0\r\n".to_string(),
+        format!("AA_BUILD: v0.7.0-0-g{feat_hash}\r\n"),
+    ] {
+        let parsed = stakhal_ui::toolchain::traceability::parse_extended_build_banner_with_spec(
+            &banner_line,
+            Some(&spec),
+        )
+        .expect("banner parses through BannerSpec");
+        {
+            let st = state.borrow();
+            let mut bt = st.build_trace.borrow_mut();
+            bt.captured_build_hash = Some(parsed.hash_token.clone());
+            bt.captured_build_banner = Some(parsed);
+            bt.is_captured_hash_dirty = false;
+        }
+        update_traceability_ui(&state, &widgets);
+        assert!(widgets
+            .lbl_serial_git_match
+            .text()
+            .contains("Running firmware matches loaded branch"));
+    }
+
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

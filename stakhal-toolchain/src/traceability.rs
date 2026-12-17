@@ -1,3 +1,7 @@
+use stakhal_core::adapter::{
+    apply_manifest_to_banner_spec, classify_banner_with_prefixes, BannerKind, BannerSpec,
+    ProjectAdapter, ProjectManifest, Stm32CubeAdapter,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -408,13 +412,14 @@ pub fn insert_traceability_into_source(
     insert_traceability_into_source_for_target(main_c_path, project_dir, &target)
 }
 
-/// Structured boot banner metadata parsed from `STAKHAL_BUILD:` / `AA_BUILD:` lines.
+/// Structured boot banner metadata parsed via an adapter [`BannerSpec`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedBuildBanner {
     pub hash_token: String,
     pub clean_hash: String,
     pub is_dirty: bool,
     pub branch: Option<String>,
+    pub kind: BannerKind,
 }
 
 /// Comparison result between a received serial boot banner and the project's Git context.
@@ -426,53 +431,100 @@ pub enum SerialGitMatchStatus {
     Mismatch { running: String, expected: String },
 }
 
+/// Resolve the effective [`BannerSpec`] for the active adapter and optional manifest.
+pub fn resolve_active_banner_spec(
+    adapter: Option<&dyn ProjectAdapter>,
+    manifest: Option<&ProjectManifest>,
+) -> BannerSpec {
+    let base = adapter
+        .map(|a| a.banner_spec())
+        .unwrap_or_else(|| Stm32CubeAdapter.banner_spec());
+    apply_manifest_to_banner_spec(base, manifest)
+}
+
+fn default_serial_banner_prefixes() -> Vec<String> {
+    let mut prefixes: Vec<String> = stakhal_core::target::TargetDefinition::all()
+        .iter()
+        .map(|t| t.serial_prefix.clone())
+        .collect();
+    for p in Stm32CubeAdapter.banner_spec().prefixes {
+        if !prefixes.contains(&p) {
+            prefixes.push(p);
+        }
+    }
+    prefixes
+}
+
+/// Parse an incoming serial line using an optional adapter [`BannerSpec`], routing
+/// classification through [`classify_banner_with_prefixes`] while preserving trailing
+/// `branch=<name>` / `(branch)` / `[branch]` metadata and bare-hash compatibility.
+pub fn parse_extended_build_banner_with_spec(
+    line: &str,
+    spec: Option<&BannerSpec>,
+) -> Option<ParsedBuildBanner> {
+    let prefixes: Vec<String> = match spec {
+        Some(s) if !s.prefixes.is_empty() => s.prefixes.clone(),
+        _ => default_serial_banner_prefixes(),
+    };
+    let prefix_refs: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+
+    for subline in line.split('\n') {
+        for tag in &prefixes {
+            if tag.is_empty() {
+                continue;
+            }
+            if let Some(idx) = subline.find(tag.as_str()) {
+                let after = subline[idx + tag.len()..]
+                    .trim_matches(|c: char| c == '\r' || c == '\n')
+                    .trim();
+                let mut parts = after.split_whitespace();
+                let hash_token = parts.next()?.to_string();
+                if hash_token.is_empty() {
+                    continue;
+                }
+                let is_dirty = hash_token.ends_with("-dirty");
+                let clean_hash = hash_token
+                    .strip_suffix("-dirty")
+                    .unwrap_or(&hash_token)
+                    .to_string();
+
+                let mut branch = None;
+                for tok in parts {
+                    if let Some(val) = tok.strip_prefix("branch=") {
+                        let b = val.trim_matches('"').trim();
+                        if !b.is_empty() {
+                            branch = Some(b.to_string());
+                        }
+                    } else if (tok.starts_with('[') && tok.ends_with(']'))
+                        || (tok.starts_with('(') && tok.ends_with(')'))
+                    {
+                        let inner = tok[1..tok.len() - 1].trim();
+                        if !inner.is_empty() {
+                            branch = Some(inner.to_string());
+                        }
+                    }
+                }
+
+                let kind = classify_banner_with_prefixes(subline, &prefix_refs);
+
+                return Some(ParsedBuildBanner {
+                    hash_token,
+                    clean_hash,
+                    is_dirty,
+                    branch,
+                    kind,
+                });
+            }
+        }
+    }
+    None
+}
+
 /// Parse an incoming serial line for a registered target build banner prefix, including
 /// optional trailing `branch=<name>` / `(branch)` / `[branch]` metadata while remaining
 /// compatible with bare-hash firmware banners.
 pub fn parse_extended_build_banner(line: &str) -> Option<ParsedBuildBanner> {
-    for target in stakhal_core::target::TargetDefinition::all() {
-        let tag = target.serial_prefix.as_str();
-        if let Some(idx) = line.find(tag) {
-            let after = line[idx + tag.len()..]
-                .trim_matches(|c: char| c == '\r' || c == '\n')
-                .trim();
-            let mut parts = after.split_whitespace();
-            let hash_token = parts.next()?.to_string();
-            if hash_token.is_empty() {
-                continue;
-            }
-            let is_dirty = hash_token.ends_with("-dirty");
-            let clean_hash = hash_token
-                .strip_suffix("-dirty")
-                .unwrap_or(&hash_token)
-                .to_string();
-
-            let mut branch = None;
-            for tok in parts {
-                if let Some(val) = tok.strip_prefix("branch=") {
-                    let b = val.trim_matches('"').trim();
-                    if !b.is_empty() {
-                        branch = Some(b.to_string());
-                    }
-                } else if (tok.starts_with('[') && tok.ends_with(']'))
-                    || (tok.starts_with('(') && tok.ends_with(')'))
-                {
-                    let inner = tok[1..tok.len() - 1].trim();
-                    if !inner.is_empty() {
-                        branch = Some(inner.to_string());
-                    }
-                }
-            }
-
-            return Some(ParsedBuildBanner {
-                hash_token,
-                clean_hash,
-                is_dirty,
-                branch,
-            });
-        }
-    }
-    None
+    parse_extended_build_banner_with_spec(line, None)
 }
 
 /// Parse an incoming serial line for a registered target build banner prefix.
@@ -493,6 +545,66 @@ fn hashes_match_prefix(banner_clean: &str, ctx: &stakhal_core::source::GitContex
         || banner_clean
             .to_ascii_lowercase()
             .starts_with(&ctx.short_hash.to_ascii_lowercase())
+}
+
+fn resolve_tag_commit_hash(repo_root: &Path, tag: &str) -> Option<String> {
+    if tag.is_empty() || tag.starts_with('-') || tag.contains("..") {
+        return None;
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .arg("rev-parse")
+        .arg("--verify")
+        .arg("--quiet")
+        .arg(format!("refs/tags/{tag}^{{commit}}"))
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let commit = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if commit.is_empty() {
+        None
+    } else {
+        Some(commit)
+    }
+}
+
+fn banner_matches_git_context(
+    banner: &ParsedBuildBanner,
+    ctx: &stakhal_core::source::GitContext,
+) -> bool {
+    let clean = banner.clean_hash.as_str();
+    match &banner.kind {
+        BannerKind::Release(tag) => {
+            if let Some(tag_commit) = resolve_tag_commit_hash(&ctx.repo_root, tag) {
+                return hashes_match_prefix(&tag_commit, ctx);
+            }
+            ctx.branch.as_deref() == Some(tag.as_str())
+        }
+        BannerKind::Dev(token) => {
+            if let Some((_, hash)) = token.rsplit_once("-g") {
+                hashes_match_prefix(hash, ctx)
+            } else {
+                hashes_match_prefix(token, ctx)
+            }
+        }
+        BannerKind::Dirty => {
+            if let Some((_, hash)) = clean.rsplit_once("-g") {
+                hashes_match_prefix(hash, ctx)
+            } else if hashes_match_prefix(clean, ctx) {
+                true
+            } else if clean.starts_with('v') && clean.contains('.') {
+                resolve_tag_commit_hash(&ctx.repo_root, clean)
+                    .is_some_and(|c| hashes_match_prefix(&c, ctx))
+                    || ctx.branch.as_deref() == Some(clean)
+            } else {
+                false
+            }
+        }
+        BannerKind::Unknown => hashes_match_prefix(clean, ctx),
+    }
 }
 
 fn normalize_branch_cmp(name: &str) -> &str {
@@ -539,14 +651,14 @@ pub fn compare_serial_banner_to_git(
         }
     }
 
-    let hash_matches_expected = hashes_match_prefix(&banner.clean_hash, expected);
+    let matches_expected = banner_matches_git_context(banner, expected);
     let last_build_conflicts =
-        last_build_git.is_some_and(|lb| !hashes_match_prefix(&banner.clean_hash, lb));
+        last_build_git.is_some_and(|lb| !banner_matches_git_context(banner, lb));
 
-    if hash_matches_expected && !last_build_conflicts {
+    if matches_expected && !last_build_conflicts {
         SerialGitMatchStatus::MatchesBuild {
             summary: expected_desc,
-            is_dirty: banner.is_dirty,
+            is_dirty: banner.is_dirty || matches!(banner.kind, BannerKind::Dirty),
         }
     } else {
         SerialGitMatchStatus::Mismatch {
@@ -963,6 +1075,106 @@ printf("BOOT\r\n");
             compare_serial_banner_to_git(Some(&wrong_branch), Some(&ctx_main), Some(&ctx_main)),
             SerialGitMatchStatus::Mismatch { .. }
         ));
+
+        // Release tag and git describe strings classify cleanly through BannerSpec
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let st = Command::new("git")
+                .arg("-C")
+                .arg(tmp.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.email", "test@stakhal.invalid"]);
+        run(&["config", "user.name", "StakHAL Test"]);
+        fs::write(tmp.path().join("f.txt"), "one\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "v0.6.0"]);
+        run(&["tag", "v0.6.0"]);
+        let head1_out = Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let head1 = String::from_utf8_lossy(&head1_out.stdout)
+            .trim()
+            .to_string();
+        let ctx_tag = stakhal_core::source::GitContext {
+            repo_root: tmp.path().to_path_buf(),
+            branch: Some("main".to_string()),
+            detached: false,
+            short_hash: head1[..7].to_string(),
+            full_hash: head1.clone(),
+            dirty: false,
+            ahead: None,
+            behind: None,
+        };
+        let release_banner = parse_extended_build_banner("AA_BUILD: v0.6.0\r\n").unwrap();
+        assert_eq!(
+            release_banner.kind,
+            BannerKind::Release("v0.6.0".to_string())
+        );
+        assert_eq!(
+            compare_serial_banner_to_git(Some(&release_banner), Some(&ctx_tag), Some(&ctx_tag)),
+            SerialGitMatchStatus::MatchesBuild {
+                summary: ctx_tag.format_summary(),
+                is_dirty: false,
+            }
+        );
+
+        // Next commit -> git describe `v0.6.0-1-g<hash>` matches new HEAD and mismatches old tag
+        fs::write(tmp.path().join("f.txt"), "two\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "dev"]);
+        let head2_out = Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let head2 = String::from_utf8_lossy(&head2_out.stdout)
+            .trim()
+            .to_string();
+        let ctx_dev = stakhal_core::source::GitContext {
+            repo_root: tmp.path().to_path_buf(),
+            branch: Some("main".to_string()),
+            detached: false,
+            short_hash: head2[..7].to_string(),
+            full_hash: head2.clone(),
+            dirty: false,
+            ahead: None,
+            behind: None,
+        };
+        let describe_str = format!("v0.6.0-1-g{}", &head2[..7]);
+        let describe_banner =
+            parse_extended_build_banner(&format!("AA_BUILD: {describe_str}\r\n")).unwrap();
+        assert_eq!(describe_banner.kind, BannerKind::Dev(describe_str.clone()));
+        assert_eq!(
+            compare_serial_banner_to_git(Some(&describe_banner), Some(&ctx_dev), Some(&ctx_dev)),
+            SerialGitMatchStatus::MatchesBuild {
+                summary: ctx_dev.format_summary(),
+                is_dirty: false,
+            }
+        );
+        assert!(matches!(
+            compare_serial_banner_to_git(Some(&release_banner), Some(&ctx_dev), Some(&ctx_dev)),
+            SerialGitMatchStatus::Mismatch { .. }
+        ));
+
+        // Custom BannerSpec prefix
+        let custom_spec = BannerSpec::new(vec!["CUSTOM_BUILD:".to_string()], ".*", 3000);
+        let custom_banner = parse_extended_build_banner_with_spec(
+            "CUSTOM_BUILD: v0.6.0-dirty branch=main\r\n",
+            Some(&custom_spec),
+        )
+        .unwrap();
+        assert_eq!(custom_banner.kind, BannerKind::Dirty);
+        assert!(custom_banner.is_dirty);
+        assert_eq!(custom_banner.branch.as_deref(), Some("main"));
     }
 
     #[test]
