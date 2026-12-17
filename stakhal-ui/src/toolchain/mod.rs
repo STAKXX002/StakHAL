@@ -6,4 +6,4 @@ pub use stakhal_toolchain::makefile;
 pub use stakhal_toolchain::probe;
 pub use stakhal_toolchain::runner;
 pub mod serial;
-pub mod traceability;
+pub use stakhal_toolchain::traceability;
