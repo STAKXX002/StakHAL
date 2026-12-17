@@ -111,6 +111,7 @@ impl<'a, 'e> CleanupGuard<'a, 'e> {
         self.finished = true;
 
         let mut first_err: Option<ExecError> = None;
+        let saved_cancel = std::mem::take(&mut self.env.cancel);
 
         for (idx, step) in self.plan.cleanup.iter().enumerate() {
             let desc = describe_step(step);
@@ -135,6 +136,8 @@ impl<'a, 'e> CleanupGuard<'a, 'e> {
                 first_err = res.err();
             }
         }
+
+        self.env.cancel = saved_cancel;
 
         if self.env.serial_backend.is_open() {
             let _ = self.env.serial_backend.close();

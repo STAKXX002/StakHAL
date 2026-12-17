@@ -158,6 +158,7 @@ pub struct FakeSerialBackend {
     pub stale_before_drain: VecDeque<String>,
     pub trace: Option<CallLog>,
     pub fail_open: Option<String>,
+    pub fail_close: Option<String>,
     pub fail_write_on_call: Option<usize>,
     pub fail_read_on_call: Option<usize>,
     write_count: usize,
@@ -203,6 +204,9 @@ impl SerialBackend for FakeSerialBackend {
 
     fn close(&mut self) -> Result<(), ExecError> {
         self.record("serial:close".to_string());
+        if let Some(ref msg) = self.fail_close {
+            return Err(ExecError::SerialError(msg.clone()));
+        }
         self.open_settings = None;
         Ok(())
     }
