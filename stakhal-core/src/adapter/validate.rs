@@ -285,6 +285,7 @@ pub fn validate_flash_plan_with_allowlist(
 
     let mut drives_boot0_high = false;
     let mut serial_open = false;
+    let mut serial_released = false;
     for step in &plan.steps {
         validate_step(step, false, allowlist)?;
         match step {
@@ -296,11 +297,15 @@ pub fn validate_flash_plan_with_allowlist(
             }
             Step::SerialConfig { .. } => {
                 serial_open = true;
+                serial_released = false;
             }
             Step::SerialRelease => {
                 serial_open = false;
+                serial_released = true;
             }
-            Step::Command(cmd) if command_uses_serial_port(cmd) && serial_open => {
+            Step::Command(cmd)
+                if command_uses_serial_port(cmd) && (serial_open || !serial_released) =>
+            {
                 return Err(PlanError::SerialNotReleasedBeforeCommand {
                     program: cmd.program.clone(),
                 });

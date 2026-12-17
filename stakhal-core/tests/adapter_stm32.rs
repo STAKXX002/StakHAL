@@ -357,32 +357,57 @@ fn uart_bootloader_flash_plan_validates_and_matches_sequence() {
     let plan = adapter.flash_plan(&proj_dir, &profile, &artifact);
     validate_flash_plan(&plan).expect("uart-bootloader plan must pass validate_flash_plan");
 
-    assert_eq!(plan.steps.len(), 12);
+    assert_eq!(plan.steps.len(), 16);
     assert_eq!(
         plan.steps[0],
+        Step::SerialConfig {
+            baud: 115_200,
+            data_bits: 8,
+            parity: Parity::None,
+            stop_bits: 1,
+        }
+    );
+    assert_eq!(
+        plan.steps[1],
+        Step::PollCommand {
+            send: "BUILD".to_string(),
+            expect_prefix: "AA_BUILD:".to_string(),
+            timeout_ms: 2000,
+            interval_ms: 300,
+        }
+    );
+    assert_eq!(
+        plan.steps[2],
+        Step::SerialSend {
+            text: "STOP".to_string(),
+        }
+    );
+    assert_eq!(plan.steps[3], Step::SerialRelease);
+    assert_eq!(
+        plan.steps[4],
         Step::Gpio {
             line: LogicalLine::Boot0,
             action: GpioAction::DriveHigh,
         }
     );
     assert_eq!(
-        plan.steps[1],
+        plan.steps[5],
         Step::Gpio {
             line: LogicalLine::Nrst,
             action: GpioAction::DriveLow,
         }
     );
-    assert_eq!(plan.steps[2], Step::Delay { ms: 50 });
+    assert_eq!(plan.steps[6], Step::Delay { ms: 100 });
     assert_eq!(
-        plan.steps[3],
+        plan.steps[7],
         Step::Gpio {
             line: LogicalLine::Nrst,
             action: GpioAction::ReleaseInput,
         }
     );
-    assert_eq!(plan.steps[4], Step::Delay { ms: 100 });
+    assert_eq!(plan.steps[8], Step::Delay { ms: 500 });
 
-    match &plan.steps[5] {
+    match &plan.steps[9] {
         Step::Command(cmd) => {
             assert_eq!(cmd.program, "stm32flash");
             assert!(
@@ -400,34 +425,35 @@ fn uart_bootloader_flash_plan_validates_and_matches_sequence() {
                     "/dev/ttyAMA0",
                 ]
             );
+            assert_eq!(cmd.timeout_s, Some(60));
         }
         other => panic!("expected stm32flash Command step, got {:?}", other),
     }
 
     assert_eq!(
-        plan.steps[6],
+        plan.steps[10],
         Step::Gpio {
             line: LogicalLine::Boot0,
             action: GpioAction::DriveLow,
         }
     );
     assert_eq!(
-        plan.steps[7],
+        plan.steps[11],
         Step::Gpio {
             line: LogicalLine::Nrst,
             action: GpioAction::DriveLow,
         }
     );
-    assert_eq!(plan.steps[8], Step::Delay { ms: 50 });
+    assert_eq!(plan.steps[12], Step::Delay { ms: 100 });
     assert_eq!(
-        plan.steps[9],
+        plan.steps[13],
         Step::Gpio {
             line: LogicalLine::Nrst,
             action: GpioAction::ReleaseInput,
         }
     );
     assert_eq!(
-        plan.steps[10],
+        plan.steps[14],
         Step::SerialConfig {
             baud: 115_200,
             data_bits: 8,
@@ -436,10 +462,12 @@ fn uart_bootloader_flash_plan_validates_and_matches_sequence() {
         }
     );
     assert_eq!(
-        plan.steps[11],
-        Step::ExpectSerial {
-            pattern: adapter.banner_spec().pattern,
+        plan.steps[15],
+        Step::PollCommand {
+            send: "BUILD".to_string(),
+            expect_prefix: "AA_BUILD:".to_string(),
             timeout_ms: 8_000,
+            interval_ms: 300,
         }
     );
 

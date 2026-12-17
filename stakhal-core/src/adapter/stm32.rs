@@ -442,24 +442,39 @@ impl ProjectAdapter for Stm32CubeAdapter {
             .trim()
             .to_ascii_lowercase();
 
+        let baud = profile.serial_baud.unwrap_or(115_200);
+        let expect_prefix = match detect_target_from_project_dir(project_dir) {
+            Some(t) => t.serial_prefix().to_string(),
+            None => "AA_BUILD:".to_string(),
+        };
+        let post_timeout_ms = profile.banner_timeout_ms.unwrap_or(5000);
+
         if method == "uart-bootloader" {
-            let baud = profile.serial_baud.unwrap_or(115_200);
             let port = profile
                 .serial_port
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("/dev/ttyAMA0");
-            let banner = self.banner_spec();
-            let pattern = profile
-                .banner_pattern
-                .clone()
-                .unwrap_or_else(|| banner.pattern.clone());
-            let timeout_ms = profile
-                .banner_timeout_ms
-                .unwrap_or(banner.default_timeout_ms);
+                .unwrap_or("/dev/serial0");
+            let flash_timeout_s = profile.flash_timeout_s.unwrap_or(60);
 
             return FlashPlan {
                 steps: vec![
+                    Step::SerialConfig {
+                        baud: 115_200,
+                        data_bits: 8,
+                        parity: Parity::None,
+                        stop_bits: 1,
+                    },
+                    Step::PollCommand {
+                        send: "BUILD".to_string(),
+                        expect_prefix: expect_prefix.clone(),
+                        timeout_ms: 2000,
+                        interval_ms: 300,
+                    },
+                    Step::SerialSend {
+                        text: "STOP".to_string(),
+                    },
+                    Step::SerialRelease,
                     Step::Gpio {
                         line: LogicalLine::Boot0,
                         action: GpioAction::DriveHigh,
@@ -468,24 +483,27 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         line: LogicalLine::Nrst,
                         action: GpioAction::DriveLow,
                     },
-                    Step::Delay { ms: 50 },
+                    Step::Delay { ms: 100 },
                     Step::Gpio {
                         line: LogicalLine::Nrst,
                         action: GpioAction::ReleaseInput,
                     },
-                    Step::Delay { ms: 100 },
-                    Step::Command(CommandSpec::new(
-                        "stm32flash",
-                        vec![
-                            "-b".to_string(),
-                            baud.to_string(),
-                            "-w".to_string(),
-                            artifact.display().to_string(),
-                            "-v".to_string(),
-                            port.to_string(),
-                        ],
-                        project_dir,
-                    )),
+                    Step::Delay { ms: 500 },
+                    Step::Command(
+                        CommandSpec::new(
+                            "stm32flash",
+                            vec![
+                                "-b".to_string(),
+                                baud.to_string(),
+                                "-w".to_string(),
+                                artifact.display().to_string(),
+                                "-v".to_string(),
+                                port.to_string(),
+                            ],
+                            project_dir,
+                        )
+                        .with_timeout_s(flash_timeout_s),
+                    ),
                     Step::Gpio {
                         line: LogicalLine::Boot0,
                         action: GpioAction::DriveLow,
@@ -494,7 +512,7 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         line: LogicalLine::Nrst,
                         action: GpioAction::DriveLow,
                     },
-                    Step::Delay { ms: 50 },
+                    Step::Delay { ms: 100 },
                     Step::Gpio {
                         line: LogicalLine::Nrst,
                         action: GpioAction::ReleaseInput,
@@ -505,9 +523,11 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         parity: Parity::None,
                         stop_bits: 1,
                     },
-                    Step::ExpectSerial {
-                        pattern,
-                        timeout_ms,
+                    Step::PollCommand {
+                        send: "BUILD".to_string(),
+                        expect_prefix,
+                        timeout_ms: post_timeout_ms,
+                        interval_ms: 300,
                     },
                 ],
                 cleanup: vec![
@@ -599,17 +619,10 @@ impl ProjectAdapter for Stm32CubeAdapter {
             }
         };
 
-        let baud = profile.serial_baud.unwrap_or(115_200);
-        let expect_prefix = match detect_target_from_project_dir(project_dir) {
-            Some(t) => t.serial_prefix().to_string(),
-            None => "AA_BUILD:".to_string(),
-        };
-        let post_timeout_ms = profile.banner_timeout_ms.unwrap_or(5000);
-
         FlashPlan {
             steps: vec![
                 Step::SerialConfig {
-                    baud,
+                    baud: 115_200,
                     data_bits: 8,
                     parity: Parity::None,
                     stop_bits: 1,
@@ -626,7 +639,7 @@ impl ProjectAdapter for Stm32CubeAdapter {
                 Step::SerialRelease,
                 Step::Command(cmd),
                 Step::SerialConfig {
-                    baud,
+                    baud: 115_200,
                     data_bits: 8,
                     parity: Parity::None,
                     stop_bits: 1,

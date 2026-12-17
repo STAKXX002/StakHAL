@@ -233,6 +233,17 @@ fn serial_using_command_requires_serial_release() {
         PathBuf::from("/tmp/proj"),
     );
 
+    let bare_cmd = FlashPlan {
+        steps: vec![Step::Command(stm32flash_cmd.clone())],
+        cleanup: Vec::new(),
+    };
+    assert_eq!(
+        validate_flash_plan(&bare_cmd),
+        Err(PlanError::SerialNotReleasedBeforeCommand {
+            program: "stm32flash".to_string()
+        })
+    );
+
     let without_release = FlashPlan {
         steps: vec![
             Step::SerialConfig {
