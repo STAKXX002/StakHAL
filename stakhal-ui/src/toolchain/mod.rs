@@ -1,5 +1,5 @@
 pub mod builder;
-pub mod flasher;
+pub use stakhal_toolchain::flasher;
 pub mod git;
 pub mod hil_runner;
 pub use stakhal_toolchain::makefile;
