@@ -1,7 +1,9 @@
+pub mod executor;
 pub mod fakes;
 pub mod traits;
 pub mod types;
 
+pub use executor::{execute_flash_plan, ExecEnv};
 #[cfg(feature = "uart-bootloader")]
 pub use traits::GpioBackend;
 pub use traits::{CommandRunner, RealCommandRunner, SerialBackend};
