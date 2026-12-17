@@ -1,11 +1,11 @@
+use crate::exec::serial_session::SerialSession;
 #[cfg(feature = "uart-bootloader")]
 use crate::exec::traits::GpioBackend;
 use crate::exec::traits::{CommandRunner, SerialBackend};
 use crate::exec::types::{
     default_serial_allowlist, CancelToken, EventSink, ExecError, ExecEvent, ExecReport, HookPhase,
-    SerialDirection, SerialSettings,
+    SerialSettings,
 };
-use regex::Regex;
 #[cfg(feature = "uart-bootloader")]
 use stakhal_core::adapter::GpioAction;
 use stakhal_core::adapter::{
@@ -308,9 +308,6 @@ fn run_non_flash_step(
             parity,
             stop_bits,
         } => {
-            if env.serial_backend.is_open() {
-                env.serial_backend.close()?;
-            }
             let settings = SerialSettings {
                 port: env.serial_port.clone(),
                 baud: *baud,
@@ -318,7 +315,7 @@ fn run_non_flash_step(
                 parity: *parity,
                 stop_bits: *stop_bits,
             };
-            env.serial_backend.open(&settings)?;
+            let _ = SerialSession::open(env.serial_backend, &settings, &env.serial_allowlist)?;
             Ok(())
         }
         Step::SerialRelease => {
@@ -328,18 +325,8 @@ fn run_non_flash_step(
             Ok(())
         }
         Step::SerialSend { text } => {
-            let trimmed = text.trim();
-            if !env.serial_allowlist.iter().any(|a| a == trimmed) {
-                return Err(ExecError::CommandNotAllowed {
-                    command: text.clone(),
-                });
-            }
-            let payload = format!("{trimmed}\n");
-            events.emit(ExecEvent::SerialLine {
-                direction: SerialDirection::Tx,
-                line: trimmed.to_string(),
-            });
-            env.serial_backend.write(payload.as_bytes())
+            let mut session = SerialSession::from_open(env.serial_backend, &env.serial_allowlist);
+            session.send_command(text, events)
         }
         Step::PollCommand {
             send,
@@ -347,80 +334,24 @@ fn run_non_flash_step(
             timeout_ms,
             interval_ms,
         } => {
-            let trimmed = send.trim();
-            if !env.serial_allowlist.iter().any(|a| a == trimmed) {
-                return Err(ExecError::CommandNotAllowed {
-                    command: send.clone(),
-                });
-            }
-            let deadline = Instant::now() + Duration::from_millis(u64::from(*timeout_ms));
-            let interval = Duration::from_millis(u64::from(*interval_ms));
-            loop {
-                if env.cancel.is_cancelled() {
-                    return Err(ExecError::Cancelled);
-                }
-                let payload = format!("{trimmed}\n");
-                events.emit(ExecEvent::SerialLine {
-                    direction: SerialDirection::Tx,
-                    line: trimmed.to_string(),
-                });
-                env.serial_backend.write(payload.as_bytes())?;
-                let attempt_end = Instant::now() + interval;
-                while Instant::now() < attempt_end && Instant::now() < deadline {
-                    let wait = attempt_end
-                        .min(deadline)
-                        .saturating_duration_since(Instant::now())
-                        .min(Duration::from_millis(50));
-                    if let Some(line) = env.serial_backend.read_line(wait)? {
-                        let clean = line.trim_end_matches(&['\r', '\n'][..]).trim();
-                        events.emit(ExecEvent::SerialLine {
-                            direction: SerialDirection::Rx,
-                            line: clean.to_string(),
-                        });
-                        if clean.starts_with(expect_prefix.as_str()) {
-                            return Ok(());
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                if Instant::now() >= deadline {
-                    return Err(ExecError::FirmwareUnresponsive {
-                        command: send.clone(),
-                        timeout_ms: u64::from(*timeout_ms),
-                    });
-                }
-            }
+            let mut session = SerialSession::from_open(env.serial_backend, &env.serial_allowlist);
+            let _ = session.poll_command(
+                send,
+                expect_prefix,
+                *timeout_ms,
+                *interval_ms,
+                &env.cancel,
+                events,
+            )?;
+            Ok(())
         }
         Step::ExpectSerial {
             pattern,
             timeout_ms,
         } => {
-            let re = Regex::new(pattern)
-                .map_err(|e| ExecError::SerialError(format!("invalid regex '{pattern}': {e}")))?;
-            let deadline = Instant::now() + Duration::from_millis(u64::from(*timeout_ms));
-            while Instant::now() < deadline {
-                if env.cancel.is_cancelled() {
-                    return Err(ExecError::Cancelled);
-                }
-                let wait = deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(50));
-                if let Some(line) = env.serial_backend.read_line(wait)? {
-                    let clean = line.trim_end_matches(&['\r', '\n'][..]).trim();
-                    events.emit(ExecEvent::SerialLine {
-                        direction: SerialDirection::Rx,
-                        line: clean.to_string(),
-                    });
-                    if re.is_match(clean) {
-                        return Ok(());
-                    }
-                }
-            }
-            Err(ExecError::StepTimeout {
-                step: format!("ExpectSerial({pattern})"),
-                timeout_ms: u64::from(*timeout_ms),
-            })
+            let mut session = SerialSession::from_open(env.serial_backend, &env.serial_allowlist);
+            let _ = session.expect_serial(pattern, *timeout_ms, &env.cancel, events)?;
+            Ok(())
         }
     }
 }
@@ -588,50 +519,15 @@ fn run_poll_and_capture(
     env: &mut ExecEnv<'_>,
     events: &mut dyn EventSink,
 ) -> Result<String, ExecError> {
-    let trimmed = send.trim();
-    if !env.serial_allowlist.iter().any(|a| a == trimmed) {
-        return Err(ExecError::CommandNotAllowed {
-            command: send.to_string(),
-        });
-    }
-    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-    let interval = Duration::from_millis(u64::from(interval_ms));
-    loop {
-        if env.cancel.is_cancelled() {
-            return Err(ExecError::Cancelled);
-        }
-        let payload = format!("{trimmed}\n");
-        events.emit(ExecEvent::SerialLine {
-            direction: SerialDirection::Tx,
-            line: trimmed.to_string(),
-        });
-        env.serial_backend.write(payload.as_bytes())?;
-        let attempt_end = Instant::now() + interval;
-        while Instant::now() < attempt_end && Instant::now() < deadline {
-            let wait = attempt_end
-                .min(deadline)
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(50));
-            if let Some(line) = env.serial_backend.read_line(wait)? {
-                let clean = line.trim_end_matches(&['\r', '\n'][..]).trim();
-                events.emit(ExecEvent::SerialLine {
-                    direction: SerialDirection::Rx,
-                    line: clean.to_string(),
-                });
-                if clean.starts_with(expect_prefix) {
-                    return Ok(clean.to_string());
-                }
-            } else {
-                break;
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err(ExecError::FirmwareUnresponsive {
-                command: send.to_string(),
-                timeout_ms: u64::from(timeout_ms),
-            });
-        }
-    }
+    let mut session = SerialSession::from_open(env.serial_backend, &env.serial_allowlist);
+    session.poll_command(
+        send,
+        expect_prefix,
+        timeout_ms,
+        interval_ms,
+        &env.cancel,
+        events,
+    )
 }
 
 #[cfg(test)]
