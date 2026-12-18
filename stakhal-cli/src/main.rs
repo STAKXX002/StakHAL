@@ -65,7 +65,8 @@ enum Commands {
         /// Flash method override (`swd`, `uart-bootloader`).
         #[arg(long)]
         method: Option<String>,
-        /// Require exact running banner match (for example `"AA_BUILD: v0.6.0"`).
+        /// Require running banner value match: accepts either the bare value (for example
+        /// `v0.6.0` or `baf24479-dirty`) or the full prefixed line (for example `"AA_BUILD: v0.6.0"`).
         #[arg(long)]
         expect: Option<String>,
         /// Exit 0 without flashing if preflight BUILD already matches `--expect`.
@@ -95,7 +96,8 @@ enum Commands {
         /// Serial baud rate.
         #[arg(long, default_value_t = 115_200)]
         baud: u32,
-        /// Require exact banner match (for example `"AA_BUILD: v0.6.0"`).
+        /// Require banner value match: accepts either the bare value (for example
+        /// `v0.6.0` or `baf24479-dirty`) or the full prefixed line (for example `"AA_BUILD: v0.6.0"`).
         #[arg(long)]
         expect: Option<String>,
         /// Banner line prefix expected in reply to `BUILD`.

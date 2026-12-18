@@ -266,11 +266,12 @@ stakhal-cli plan build /path/to/project [--json]
 stakhal-cli build /path/to/project [--json]
 
 # Execute a validated flash plan with exclusive lock, serial safety policy, and banner check
+# (`--expect` accepts either a bare value like `v0.6.0` / `baf24479-dirty` or a full prefixed line)
 stakhal-cli flash /path/to/project \
   [--artifact path/to/fw.bin] \
   [--programmer st-flash|openocd-stlink|openocd-gpio] \
   [--method swd|uart-bootloader] \
-  [--expect "AA_BUILD: v0.6.0"] \
+  [--expect "v0.6.0" | "AA_BUILD: v0.6.0"] \
   [--skip-if-current] \
   [--allow-unresponsive] \
   [--allow-dirty] \
@@ -279,14 +280,15 @@ stakhal-cli flash /path/to/project \
   [--json]
 
 # Query and classify the running firmware boot banner (`BUILD`)
-stakhal-cli banner --port /dev/serial0 [--baud 115200] [--expect "AA_BUILD: v0.6.0"] [--json]
+stakhal-cli banner --port /dev/serial0 [--baud 115200] [--expect "v0.6.0" | "AA_BUILD: v0.6.0"] [--json]
 ```
 
 **Safety & exit codes**:
+- `--expect` (on `flash`, `--skip-if-current`, and `banner`) accepts either the bare banner value (e.g. `v0.6.0`, `baf24479-dirty`) or a full prefixed line (e.g. `"AA_BUILD: v0.6.0"`, `"STAKHAL_BUILD: baf24479-dirty"`); any adapter `BannerSpec` prefix and surrounding whitespace are stripped before comparison.
 - Serial writes are restricted to an allowlist (default: `STOP`, `BUILD`, `STAGE`, `POS`).
 - Only one flasher may run at a time via exclusive flock (default `/run/lock/stakhal-flash.lock`).
 - SWD flash commands retry up to 3 attempts on failure (`openocd-gpio` uses bit-banged `linuxgpiod` SWD — verified to parse/load on Pi OpenOCD 0.12, **not yet verified against a real target**).
-- Exit codes: `0` ok, `2` banner mismatch or rejected banner, `3` flash failed, `4` refused by safety policy (disallowed command, lock held, or firmware unresponsive), `5` invalid plan or manifest, `1` other error.
+- Exit codes: `0` ok (`verified: <value> (<kind>)`), `2` banner mismatch or rejected banner (`flash completed, but the board reports <value> (<kind>) instead of the expected <value>`), `3` flash failed, `4` refused by safety policy (disallowed command, lock held, or firmware unresponsive), `5` invalid plan or manifest, `1` other error.
 
 ### `stakhal.toml` Programmer, Timeout & Hooks
 
