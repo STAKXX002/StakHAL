@@ -37,10 +37,13 @@ pub fn build_flash_command(
         ..Default::default()
     };
     let plan = Stm32CubeAdapter.flash_plan(Path::new("."), &profile, artifact_path);
-    match plan.steps.into_iter().next() {
-        Some(Step::Command(cmd)) => (cmd.program, cmd.args),
-        _ => ("st-flash".to_string(), Vec::new()),
-    }
+    plan.steps
+        .into_iter()
+        .find_map(|s| match s {
+            Step::Command(cmd) => Some((cmd.program, cmd.args)),
+            _ => None,
+        })
+        .unwrap_or_else(|| ("st-flash".to_string(), Vec::new()))
 }
 
 #[cfg(test)]

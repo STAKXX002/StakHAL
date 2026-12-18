@@ -242,24 +242,112 @@ Both `STAKHAL_BUILD_HASH` and `AA_BUILD_HASH` macros are defined to ensure compa
 
 ---
 
+## Headless Toolchain, CLI & `stakhal.toml` Manifest
+
+For automated deployments and Raspberry Pi targets (~900 MB RAM, where builds run on the host or CI rather than on-device), StakHAL provides a GTK-free toolchain crate (`stakhal-toolchain`) and a headless CLI (`stakhal-cli`).
+
+### `stakhal-toolchain` Crate Features
+
+- `serial`: Enables real serial transport via `serialport` (`default-features = false`, no `libudev` dependency).
+- `uart-bootloader`: Enables GPIO/UART ROM bootloader flashing (`stm32flash`) with sync retries before write starts (`ExecError::FlashInterrupted` if interrupted after `"Write to memory"`).
+- `gpio-cdev`: Enables pure-Rust Linux character-device GPIO control via `gpiocdev` (`/dev/gpiochipN`), implied by `uart-bootloader`.
+
+### `stakhal-cli` Usage
+
+```bash
+# Detect the matching project adapter (--json emits JSON lines to stdout)
+stakhal-cli detect /path/to/project [--json]
+
+# Print a validated build or flash plan without touching hardware
+stakhal-cli plan flash /path/to/project [--programmer st-flash|openocd-stlink|openocd-gpio] [--json]
+stakhal-cli plan build /path/to/project [--json]
+
+# Run the effective build plan
+stakhal-cli build /path/to/project [--json]
+
+# Execute a validated flash plan with exclusive lock, serial safety policy, and banner check
+# (`--expect` accepts either a bare value like `v0.6.0` / `baf24479-dirty` or a full prefixed line)
+stakhal-cli flash /path/to/project \
+  [--artifact path/to/fw.bin] \
+  [--programmer st-flash|openocd-stlink|openocd-gpio] \
+  [--method swd|uart-bootloader] \
+  [--expect "v0.6.0" | "AA_BUILD: v0.6.0"] \
+  [--skip-if-current] \
+  [--allow-unresponsive] \
+  [--allow-dirty] \
+  [--dry-run] \
+  [--lock-file /run/lock/stakhal-flash.lock] \
+  [--json]
+
+# Query and classify the running firmware boot banner (`BUILD`)
+stakhal-cli banner --port /dev/serial0 [--baud 115200] [--expect "v0.6.0" | "AA_BUILD: v0.6.0"] [--json]
+```
+
+**Safety & exit codes**:
+- `--expect` (on `flash`, `--skip-if-current`, and `banner`) accepts either the bare banner value (e.g. `v0.6.0`, `baf24479-dirty`) or a full prefixed line (e.g. `"AA_BUILD: v0.6.0"`, `"STAKHAL_BUILD: baf24479-dirty"`); any adapter `BannerSpec` prefix and surrounding whitespace are stripped before comparison.
+- Serial writes are restricted to an allowlist (default: `STOP`, `BUILD`, `STAGE`, `POS`).
+- Only one flasher may run at a time via exclusive flock (default `/run/lock/stakhal-flash.lock`).
+- SWD flash commands retry up to 3 attempts on failure (`openocd-gpio` uses bit-banged `linuxgpiod` SWD — verified to parse/load on Pi OpenOCD 0.12, **not yet verified against a real target**).
+- Exit codes: `0` ok (`verified: <value> (<kind>)`), `2` banner mismatch or rejected banner (`flash completed, but the board reports <value> (<kind>) instead of the expected <value>`), `3` flash failed, `4` refused by safety policy (disallowed command, lock held, or firmware unresponsive), `5` invalid plan or manifest, `1` other error.
+
+### `stakhal.toml` Programmer, Timeout & Hooks
+
+```toml
+[flash]
+method = "swd"                  # "swd" (default) or "uart-bootloader"
+programmer = "st-flash"         # "st-flash" (default), "openocd-stlink", or "openocd-gpio"
+timeout_s = 60                  # defaults: 60s (st-flash / openocd-stlink), 180s (openocd-gpio)
+
+[swd_gpio]                      # required when programmer = "openocd-gpio"
+chip = 0
+swclk = 25
+swdio = 24
+srst = 18
+
+[hooks]                         # optional; `after` hooks always run on every exit path
+before = ["systemctl stop nest-api"]
+after = ["systemctl start nest-api"]
+```
+
+### Cross-Compiling `stakhal-cli` for Raspberry Pi (`aarch64`)
+
+```bash
+sudo apt install -y gcc-aarch64-linux-gnu
+rustup target add aarch64-unknown-linux-gnu
+cargo build --release -p stakhal-cli --target aarch64-unknown-linux-gnu
+```
+
+The repository `.cargo/config.toml` configures `linker = "aarch64-linux-gnu-gcc"`, and CI publishes `target/aarch64-unknown-linux-gnu/release/stakhal-cli` as a workflow artifact without GTK, glib, or libudev dependencies.
+
+---
+
 ## Architecture
 
 The project is structured as a Cargo workspace:
 
 ```
 StakHAL/
-├── stakhal-core/         # Pure Rust headless core engine
+├── stakhal-core/         # Pure Rust headless core engine & adapter/plan/manifest layer
 │   ├── src/
+│   │   ├── adapter/      # ProjectAdapter trait, Stm32CubeAdapter, FlashPlan validation, classify_banner, stakhal.toml
 │   │   ├── ir/           # Common data models and project schema
 │   │   ├── ioc/          # CubeMX .ioc discovery and property parser
-│   │   ├── source/       # C AST marker scanner, PV extraction, usage finder
+│   │   ├── source/       # C AST marker scanner, PV extraction, git context
 │   │   ├── graph/        # State machine discovery, Sugiyama & swimlane layout
 │   │   └── nucleo_pinout/# STM32 Nucleo board connector pin mapping tables
 │   └── tests/            # Integration and regression test fixtures
 │
+├── stakhal-toolchain/    # GTK-free build, probe, flash, serial, git, traceability, and plan executor
+│   ├── src/
+│   │   └── exec/         # CommandRunner/SerialBackend/GpioBackend, SerialSession, FlashLock, retry & cleanup guard
+│   └── tests/            # Plan executor and UART bootloader failure-injection suites
+│
+├── stakhal-cli/          # Headless CLI binary (`detect`, `plan`, `build`, `flash`, `banner`)
+│   └── tests/            # Command-layer tests and golden --dry-run fixtures
+│
 ├── stakhal-ui/           # Native GTK4 / Libadwaita desktop application
 │   └── src/
-│       ├── toolchain/    # Makefile, CMake, Ninja runners, probe detection, st-flash, serial port
+│       ├── toolchain/    # Re-exports stakhal-toolchain plus glib background task glue
 │       ├── ui/           # Main panel, State diagram, Nucleo pinout, Serial monitor
 │       └── state.rs      # Reactive application state
 │

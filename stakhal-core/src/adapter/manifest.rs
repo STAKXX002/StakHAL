@@ -1,6 +1,8 @@
 use crate::adapter::plans::{BannerSpec, BuildPlan, CommandSpec, FlashPlan, Step};
 use crate::adapter::registry::{AdapterRegistry, DetectionOutcome};
-use crate::adapter::traits::{AdapterProfile, Confidence, DetectionResult, ProjectAdapter};
+use crate::adapter::traits::{
+    AdapterProfile, Confidence, DetectionResult, ProjectAdapter, SwdGpioConfig,
+};
 use crate::adapter::validate::validate_regex_pattern;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -40,6 +42,10 @@ pub struct ManifestFlashConfig {
     #[serde(default)]
     pub method: Option<String>,
     #[serde(default)]
+    pub programmer: Option<String>,
+    #[serde(default)]
+    pub timeout_s: Option<u64>,
+    #[serde(default)]
     pub commands: Vec<ManifestCommand>,
     #[serde(default)]
     pub probe_serial: Option<String>,
@@ -67,6 +73,37 @@ pub struct ManifestGpioConfig {
     pub nrst: Option<u32>,
     #[serde(default)]
     pub motor_power: Option<u32>,
+}
+
+/// `[swd_gpio]` section of `stakhal.toml` assigning chip and GPIO line numbers for `openocd-gpio`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ManifestSwdGpioConfig {
+    #[serde(default)]
+    pub chip: Option<i64>,
+    #[serde(default)]
+    pub swclk: Option<u32>,
+    #[serde(default)]
+    pub swdio: Option<u32>,
+    #[serde(default)]
+    pub srst: Option<u32>,
+}
+
+/// Declarative hook command entry inside `[hooks].before` or `[hooks].after`.
+/// Accepts either a command-line string (e.g. `"systemctl stop nest-api"`) or a `ManifestCommand` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ManifestHookEntry {
+    CommandLine(String),
+    Spec(ManifestCommand),
+}
+
+/// `[hooks]` section of `stakhal.toml` for pre-flash and post-flash host commands.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ManifestHooksConfig {
+    #[serde(default)]
+    pub before: Vec<ManifestHookEntry>,
+    #[serde(default)]
+    pub after: Vec<ManifestHookEntry>,
 }
 
 /// `[banner]` section of `stakhal.toml`.
@@ -102,6 +139,10 @@ pub struct ProjectManifest {
     #[serde(default)]
     pub gpio: ManifestGpioConfig,
     #[serde(default)]
+    pub swd_gpio: ManifestSwdGpioConfig,
+    #[serde(default)]
+    pub hooks: ManifestHooksConfig,
+    #[serde(default)]
     pub banner: ManifestBannerConfig,
 }
 
@@ -136,11 +177,22 @@ pub enum ManifestValidationError {
         field: &'static str,
         value: String,
     },
+    InvalidFlashProgrammer {
+        field: &'static str,
+        value: String,
+    },
     ZeroTimeout {
         field: &'static str,
     },
     MissingUartBootloaderField {
         field: &'static str,
+    },
+    MissingSwdGpioField {
+        field: &'static str,
+    },
+    InvalidSwdGpioChip {
+        field: &'static str,
+        value: i64,
     },
     DuplicateGpioLine {
         field: &'static str,
@@ -190,16 +242,34 @@ impl fmt::Display for ManifestValidationError {
                     "invalid value for field '{field}': unsupported flash method '{value}', expected 'swd' or 'uart-bootloader'"
                 )
             }
+            ManifestValidationError::InvalidFlashProgrammer { field, value } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': unsupported flash programmer '{value}', expected 'st-flash', 'openocd-stlink', or 'openocd-gpio'"
+                )
+            }
             ManifestValidationError::ZeroTimeout { field } => {
                 write!(
                     f,
-                    "invalid value for field '{field}': timeout_ms must be greater than 0"
+                    "invalid value for field '{field}': timeout must be greater than 0"
                 )
             }
             ManifestValidationError::MissingUartBootloaderField { field } => {
                 write!(
                     f,
                     "missing required field '{field}' for flash.method 'uart-bootloader'"
+                )
+            }
+            ManifestValidationError::MissingSwdGpioField { field } => {
+                write!(
+                    f,
+                    "missing required field '{field}' for flash.programmer 'openocd-gpio'"
+                )
+            }
+            ManifestValidationError::InvalidSwdGpioChip { field, value } => {
+                write!(
+                    f,
+                    "invalid value for field '{field}': GPIO chip index {value} must be a non-negative integer"
                 )
             }
             ManifestValidationError::DuplicateGpioLine { field, line_offset } => {
@@ -242,6 +312,71 @@ fn check_absolute_glob_or_path(field: &str, raw: &str) -> Result<(), ManifestVal
         });
     }
     Ok(())
+}
+
+fn split_hook_command_line(raw: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+
+    for ch in raw.chars() {
+        if escape {
+            current.push(ch);
+            escape = false;
+            continue;
+        }
+        match ch {
+            '\\' if !in_single => {
+                escape = true;
+            }
+            '\'' if !in_double => {
+                in_single = !in_single;
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+            }
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !current.is_empty() {
+                    parts.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+fn hook_entry_to_manifest_command(entry: &ManifestHookEntry) -> ManifestCommand {
+    match entry {
+        ManifestHookEntry::CommandLine(raw) => {
+            let mut tokens = split_hook_command_line(raw);
+            if tokens.is_empty() {
+                ManifestCommand::default()
+            } else {
+                let program = tokens.remove(0);
+                ManifestCommand {
+                    program,
+                    args: tokens,
+                    cwd: None,
+                    env: BTreeMap::new(),
+                }
+            }
+        }
+        ManifestHookEntry::Spec(cmd) => cmd.clone(),
+    }
+}
+
+fn validate_hook_list(
+    section: &str,
+    entries: &[ManifestHookEntry],
+) -> Result<(), ManifestValidationError> {
+    let cmds: Vec<ManifestCommand> = entries.iter().map(hook_entry_to_manifest_command).collect();
+    validate_command_list(section, &cmds)
 }
 
 fn validate_command_list(
@@ -300,6 +435,8 @@ impl ProjectManifest {
 
         validate_command_list("build", &self.build.commands)?;
         validate_command_list("flash", &self.flash.commands)?;
+        validate_hook_list("hooks.before", &self.hooks.before)?;
+        validate_hook_list("hooks.after", &self.hooks.after)?;
 
         if let Some(ref header_path) = self.header_path {
             let p = Path::new(header_path);
@@ -350,6 +487,72 @@ impl ProjectManifest {
                     field: "gpio.motor_power",
                     line_offset: motor,
                 });
+            }
+        }
+
+        if self.flash.timeout_s == Some(0) {
+            return Err(ManifestValidationError::ZeroTimeout {
+                field: "flash.timeout_s",
+            });
+        }
+
+        if let Some(chip) = self.swd_gpio.chip {
+            if chip < 0 {
+                return Err(ManifestValidationError::InvalidSwdGpioChip {
+                    field: "swd_gpio.chip",
+                    value: chip,
+                });
+            }
+        }
+        if let (Some(swclk), Some(swdio)) = (self.swd_gpio.swclk, self.swd_gpio.swdio) {
+            if swclk == swdio {
+                return Err(ManifestValidationError::DuplicateGpioLine {
+                    field: "swd_gpio.swdio",
+                    line_offset: swdio,
+                });
+            }
+        }
+        if let Some(srst) = self.swd_gpio.srst {
+            if self.swd_gpio.swclk == Some(srst) || self.swd_gpio.swdio == Some(srst) {
+                return Err(ManifestValidationError::DuplicateGpioLine {
+                    field: "swd_gpio.srst",
+                    line_offset: srst,
+                });
+            }
+        }
+
+        if let Some(ref prog) = self.flash.programmer {
+            let norm_prog = prog.trim().to_ascii_lowercase();
+            if norm_prog != "st-flash"
+                && norm_prog != "openocd-stlink"
+                && norm_prog != "openocd-gpio"
+            {
+                return Err(ManifestValidationError::InvalidFlashProgrammer {
+                    field: "flash.programmer",
+                    value: prog.clone(),
+                });
+            }
+            if norm_prog == "openocd-gpio" {
+                if self.swd_gpio.chip.is_none() {
+                    return Err(ManifestValidationError::MissingSwdGpioField {
+                        field: "swd_gpio.chip",
+                    });
+                }
+                if self.swd_gpio.swclk.is_none() {
+                    return Err(ManifestValidationError::MissingSwdGpioField {
+                        field: "swd_gpio.swclk",
+                    });
+                }
+                if self.swd_gpio.swdio.is_none() {
+                    return Err(ManifestValidationError::MissingSwdGpioField {
+                        field: "swd_gpio.swdio",
+                    });
+                }
+                if self.swd_gpio.srst.is_none() {
+                    return Err(ManifestValidationError::MissingSwdGpioField {
+                        field: "swd_gpio.srst",
+                    });
+                }
             }
         }
 
@@ -411,12 +614,23 @@ const KNOWN_TOP_KEYS: &[&str] = &[
     "flash",
     "serial",
     "gpio",
+    "swd_gpio",
+    "hooks",
     "banner",
 ];
 const KNOWN_BUILD_KEYS: &[&str] = &["commands", "artifact_glob"];
-const KNOWN_FLASH_KEYS: &[&str] = &["method", "commands", "probe_serial", "artifact_glob"];
+const KNOWN_FLASH_KEYS: &[&str] = &[
+    "method",
+    "programmer",
+    "timeout_s",
+    "commands",
+    "probe_serial",
+    "artifact_glob",
+];
 const KNOWN_SERIAL_KEYS: &[&str] = &["port", "baud"];
 const KNOWN_GPIO_KEYS: &[&str] = &["chip", "boot0", "nrst", "motor_power"];
+const KNOWN_SWD_GPIO_KEYS: &[&str] = &["chip", "swclk", "swdio", "srst"];
+const KNOWN_HOOKS_KEYS: &[&str] = &["before", "after"];
 const KNOWN_BANNER_KEYS: &[&str] = &["prefix", "prefixes", "regex", "timeout_ms"];
 const KNOWN_COMMAND_KEYS: &[&str] = &["program", "args", "cwd", "env"];
 
@@ -475,6 +689,23 @@ fn collect_unknown_key_warnings(root: &toml::Value) -> Vec<String> {
     }
     if let Some(gpio_tbl) = root_table.get("gpio").and_then(|v| v.as_table()) {
         check_table_keys(gpio_tbl, Some("gpio"), KNOWN_GPIO_KEYS, &mut warnings);
+    }
+    if let Some(swd_gpio_tbl) = root_table.get("swd_gpio").and_then(|v| v.as_table()) {
+        check_table_keys(
+            swd_gpio_tbl,
+            Some("swd_gpio"),
+            KNOWN_SWD_GPIO_KEYS,
+            &mut warnings,
+        );
+    }
+    if let Some(hooks_tbl) = root_table.get("hooks").and_then(|v| v.as_table()) {
+        check_table_keys(hooks_tbl, Some("hooks"), KNOWN_HOOKS_KEYS, &mut warnings);
+        if let Some(before) = hooks_tbl.get("before") {
+            check_command_array_keys(before, "hooks.before", &mut warnings);
+        }
+        if let Some(after) = hooks_tbl.get("after") {
+            check_command_array_keys(after, "hooks.after", &mut warnings);
+        }
     }
     if let Some(banner_tbl) = root_table.get("banner").and_then(|v| v.as_table()) {
         check_table_keys(banner_tbl, Some("banner"), KNOWN_BANNER_KEYS, &mut warnings);
@@ -567,8 +798,30 @@ pub fn merge_profile_with_manifest(
         return base.clone();
     };
 
+    let manifest_swd_gpio = match (
+        m.swd_gpio.chip.and_then(|c| u32::try_from(c).ok()),
+        m.swd_gpio.swclk,
+        m.swd_gpio.swdio,
+        m.swd_gpio.srst,
+    ) {
+        (Some(chip), Some(swclk), Some(swdio), Some(srst)) => Some(SwdGpioConfig {
+            chip,
+            swclk,
+            swdio,
+            srst,
+        }),
+        _ => None,
+    };
+
     AdapterProfile {
         flash_method: m.flash.method.clone().or_else(|| base.flash_method.clone()),
+        flash_programmer: m
+            .flash
+            .programmer
+            .clone()
+            .or_else(|| base.flash_programmer.clone()),
+        flash_timeout_s: m.flash.timeout_s.or(base.flash_timeout_s),
+        swd_gpio: manifest_swd_gpio.or(base.swd_gpio),
         probe_serial: m
             .flash
             .probe_serial
@@ -637,6 +890,7 @@ fn manifest_cmd_to_spec(
         args,
         cwd,
         env: cmd.env.clone(),
+        timeout_s: None,
     }
 }
 
@@ -676,7 +930,7 @@ pub fn apply_manifest_to_build_plan(
 
 /// Apply `stakhal.toml` overrides on top of an adapter's base `FlashPlan`.
 pub fn apply_manifest_to_flash_plan(
-    base: FlashPlan,
+    mut base: FlashPlan,
     manifest: Option<&ProjectManifest>,
     project_dir: &Path,
     artifact: &Path,
@@ -686,26 +940,52 @@ pub fn apply_manifest_to_flash_plan(
         return base;
     };
 
+    let before_hooks: Vec<CommandSpec> = m
+        .hooks
+        .before
+        .iter()
+        .map(hook_entry_to_manifest_command)
+        .map(|c| manifest_cmd_to_spec(&c, project_dir, Some(artifact), profile))
+        .collect();
+    let after_hooks: Vec<CommandSpec> = m
+        .hooks
+        .after
+        .iter()
+        .map(hook_entry_to_manifest_command)
+        .map(|c| manifest_cmd_to_spec(&c, project_dir, Some(artifact), profile))
+        .collect();
+
     if !m.flash.commands.is_empty() {
+        let default_timeout = if profile
+            .flash_programmer
+            .as_deref()
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("openocd-gpio"))
+        {
+            180
+        } else {
+            60
+        };
+        let timeout_s = profile.flash_timeout_s.unwrap_or(default_timeout);
         let steps = m
             .flash
             .commands
             .iter()
             .map(|c| {
-                Step::Command(manifest_cmd_to_spec(
-                    c,
-                    project_dir,
-                    Some(artifact),
-                    profile,
-                ))
+                let mut spec = manifest_cmd_to_spec(c, project_dir, Some(artifact), profile);
+                spec.timeout_s = Some(timeout_s);
+                Step::Command(spec)
             })
             .collect();
         return FlashPlan {
             steps,
             cleanup: Vec::new(),
+            before_hooks,
+            after_hooks,
         };
     }
 
+    base.before_hooks = before_hooks;
+    base.after_hooks = after_hooks;
     base
 }
 

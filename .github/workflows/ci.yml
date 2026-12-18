@@ -32,6 +32,9 @@ jobs:
       - name: Run stakhal-core tests
         run: cargo test -p stakhal-core
 
+      - name: Run stakhal-toolchain and stakhal-cli tests
+        run: cargo test -p stakhal-toolchain -p stakhal-cli && cargo test -p stakhal-toolchain -p stakhal-cli --all-features
+
       - name: Run stakhal-ui tests
         run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test -p stakhal-ui --no-fail-fast -- --test-threads=1 --nocapture
         env:
@@ -45,3 +48,35 @@ jobs:
           name: rendered-windows
           path: target/tmp/**/*.png
           if-no-files-found: ignore
+
+  cross-aarch64:
+    name: Cross-compile stakhal-cli (aarch64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install aarch64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+
+      - name: Install Rust toolchain with aarch64 target
+        # keep in sync with rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Verify stakhal-cli has no GTK, glib, or libudev dependencies
+        run: |
+          ! cargo tree -p stakhal-cli | grep -iE 'gtk|glib|adwaita|udev'
+
+      - name: Build stakhal-cli for aarch64-unknown-linux-gnu
+        run: cargo build --release -p stakhal-cli --target aarch64-unknown-linux-gnu
+
+      - name: Upload aarch64 CLI binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: stakhal-cli-aarch64-unknown-linux-gnu
+          path: target/aarch64-unknown-linux-gnu/release/stakhal-cli

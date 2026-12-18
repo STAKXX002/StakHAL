@@ -1,9 +1,9 @@
-pub mod builder;
-pub mod flasher;
+pub use stakhal_toolchain::builder;
+pub use stakhal_toolchain::flasher;
 pub mod git;
-pub mod hil_runner;
-pub mod makefile;
-pub mod probe;
-pub mod runner;
-pub mod serial;
-pub mod traceability;
+pub use stakhal_toolchain::hil_runner;
+pub use stakhal_toolchain::makefile;
+pub use stakhal_toolchain::probe;
+pub use stakhal_toolchain::runner;
+pub use stakhal_toolchain::serial;
+pub use stakhal_toolchain::traceability;

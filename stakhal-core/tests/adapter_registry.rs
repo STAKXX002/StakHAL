@@ -60,6 +60,7 @@ impl ProjectAdapter for FakeAdapter {
                 project_dir,
             ))],
             cleanup: Vec::new(),
+            ..Default::default()
         }
     }
 

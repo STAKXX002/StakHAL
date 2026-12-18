@@ -442,24 +442,39 @@ impl ProjectAdapter for Stm32CubeAdapter {
             .trim()
             .to_ascii_lowercase();
 
+        let baud = profile.serial_baud.unwrap_or(115_200);
+        let expect_prefix = match detect_target_from_project_dir(project_dir) {
+            Some(t) => t.serial_prefix().to_string(),
+            None => "AA_BUILD:".to_string(),
+        };
+        let post_timeout_ms = profile.banner_timeout_ms.unwrap_or(5000);
+
         if method == "uart-bootloader" {
-            let baud = profile.serial_baud.unwrap_or(115_200);
             let port = profile
                 .serial_port
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("/dev/ttyAMA0");
-            let banner = self.banner_spec();
-            let pattern = profile
-                .banner_pattern
-                .clone()
-                .unwrap_or_else(|| banner.pattern.clone());
-            let timeout_ms = profile
-                .banner_timeout_ms
-                .unwrap_or(banner.default_timeout_ms);
+                .unwrap_or("/dev/serial0");
+            let flash_timeout_s = profile.flash_timeout_s.unwrap_or(60);
 
             return FlashPlan {
                 steps: vec![
+                    Step::SerialConfig {
+                        baud: 115_200,
+                        data_bits: 8,
+                        parity: Parity::None,
+                        stop_bits: 1,
+                    },
+                    Step::PollCommand {
+                        send: "BUILD".to_string(),
+                        expect_prefix: expect_prefix.clone(),
+                        timeout_ms: 2000,
+                        interval_ms: 300,
+                    },
+                    Step::SerialSend {
+                        text: "STOP".to_string(),
+                    },
+                    Step::SerialRelease,
                     Step::Gpio {
                         line: LogicalLine::Boot0,
                         action: GpioAction::DriveHigh,
@@ -468,24 +483,27 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         line: LogicalLine::Nrst,
                         action: GpioAction::DriveLow,
                     },
-                    Step::Delay { ms: 50 },
+                    Step::Delay { ms: 100 },
                     Step::Gpio {
                         line: LogicalLine::Nrst,
                         action: GpioAction::ReleaseInput,
                     },
-                    Step::Delay { ms: 100 },
-                    Step::Command(CommandSpec::new(
-                        "stm32flash",
-                        vec![
-                            "-b".to_string(),
-                            baud.to_string(),
-                            "-w".to_string(),
-                            artifact.display().to_string(),
-                            "-v".to_string(),
-                            port.to_string(),
-                        ],
-                        project_dir,
-                    )),
+                    Step::Delay { ms: 500 },
+                    Step::Command(
+                        CommandSpec::new(
+                            "stm32flash",
+                            vec![
+                                "-b".to_string(),
+                                baud.to_string(),
+                                "-w".to_string(),
+                                artifact.display().to_string(),
+                                "-v".to_string(),
+                                port.to_string(),
+                            ],
+                            project_dir,
+                        )
+                        .with_timeout_s(flash_timeout_s),
+                    ),
                     Step::Gpio {
                         line: LogicalLine::Boot0,
                         action: GpioAction::DriveLow,
@@ -494,7 +512,7 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         line: LogicalLine::Nrst,
                         action: GpioAction::DriveLow,
                     },
-                    Step::Delay { ms: 50 },
+                    Step::Delay { ms: 100 },
                     Step::Gpio {
                         line: LogicalLine::Nrst,
                         action: GpioAction::ReleaseInput,
@@ -505,9 +523,11 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         parity: Parity::None,
                         stop_bits: 1,
                     },
-                    Step::ExpectSerial {
-                        pattern,
-                        timeout_ms,
+                    Step::PollCommand {
+                        send: "BUILD".to_string(),
+                        expect_prefix,
+                        timeout_ms: post_timeout_ms,
+                        interval_ms: 300,
                     },
                 ],
                 cleanup: vec![
@@ -520,28 +540,120 @@ impl ProjectAdapter for Stm32CubeAdapter {
                         action: GpioAction::ReleaseInput,
                     },
                 ],
+                ..Default::default()
             };
         }
 
-        let mut args = Vec::new();
-        if let Some(ref serial) = profile.probe_serial {
-            if !serial.is_empty() {
-                args.push("--serial".to_string());
-                args.push(serial.clone());
+        let programmer = profile
+            .flash_programmer
+            .as_deref()
+            .unwrap_or("st-flash")
+            .trim()
+            .to_ascii_lowercase();
+
+        let cmd = match programmer.as_str() {
+            "openocd-stlink" => {
+                let timeout_s = profile.flash_timeout_s.unwrap_or(60);
+                CommandSpec::new(
+                    "openocd",
+                    vec![
+                        "-f".to_string(),
+                        "interface/stlink.cfg".to_string(),
+                        "-f".to_string(),
+                        "target/stm32f4x.cfg".to_string(),
+                        "-c".to_string(),
+                        format!(
+                            "program {} verify reset exit {}",
+                            artifact.display(),
+                            STM32_FLASH_BASE_ADDR
+                        ),
+                    ],
+                    project_dir,
+                )
+                .with_timeout_s(timeout_s)
             }
-        }
-        args.push("--reset".to_string());
-        args.push("write".to_string());
-        args.push(artifact.display().to_string());
-        args.push(STM32_FLASH_BASE_ADDR.to_string());
+            "openocd-gpio" => {
+                let timeout_s = profile.flash_timeout_s.unwrap_or(180);
+                let gpio = profile.swd_gpio.unwrap_or_default();
+                CommandSpec::new(
+                    "openocd",
+                    vec![
+                        "-c".to_string(),
+                        "adapter driver linuxgpiod".to_string(),
+                        "-c".to_string(),
+                        format!("adapter gpio swclk {} -chip {}", gpio.swclk, gpio.chip),
+                        "-c".to_string(),
+                        format!("adapter gpio swdio {} -chip {}", gpio.swdio, gpio.chip),
+                        "-c".to_string(),
+                        format!("adapter gpio srst {} -chip {}", gpio.srst, gpio.chip),
+                        "-c".to_string(),
+                        "transport select swd".to_string(),
+                        "-f".to_string(),
+                        "target/stm32f4x.cfg".to_string(),
+                        "-c".to_string(),
+                        "reset_config srst_only srst_open_drain".to_string(),
+                        "-c".to_string(),
+                        format!(
+                            "program {} verify reset exit {}",
+                            artifact.display(),
+                            STM32_FLASH_BASE_ADDR
+                        ),
+                    ],
+                    project_dir,
+                )
+                .with_timeout_s(timeout_s)
+            }
+            _ => {
+                let timeout_s = profile.flash_timeout_s.unwrap_or(60);
+                let mut args = Vec::new();
+                if let Some(ref serial) = profile.probe_serial {
+                    if !serial.is_empty() {
+                        args.push("--serial".to_string());
+                        args.push(serial.clone());
+                    }
+                }
+                args.push("--reset".to_string());
+                args.push("write".to_string());
+                args.push(artifact.display().to_string());
+                args.push(STM32_FLASH_BASE_ADDR.to_string());
+                CommandSpec::new("st-flash", args, project_dir).with_timeout_s(timeout_s)
+            }
+        };
 
         FlashPlan {
-            steps: vec![Step::Command(CommandSpec::new(
-                "st-flash",
-                args,
-                project_dir,
-            ))],
+            steps: vec![
+                Step::SerialConfig {
+                    baud: 115_200,
+                    data_bits: 8,
+                    parity: Parity::None,
+                    stop_bits: 1,
+                },
+                Step::PollCommand {
+                    send: "BUILD".to_string(),
+                    expect_prefix: expect_prefix.clone(),
+                    timeout_ms: 2000,
+                    interval_ms: 300,
+                },
+                Step::SerialSend {
+                    text: "STOP".to_string(),
+                },
+                Step::SerialRelease,
+                Step::Command(cmd),
+                Step::SerialConfig {
+                    baud: 115_200,
+                    data_bits: 8,
+                    parity: Parity::None,
+                    stop_bits: 1,
+                },
+                Step::PollCommand {
+                    send: "BUILD".to_string(),
+                    expect_prefix,
+                    timeout_ms: post_timeout_ms,
+                    interval_ms: 300,
+                },
+            ],
             cleanup: Vec::new(),
+            ..Default::default()
         }
     }
 

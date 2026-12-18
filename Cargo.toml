@@ -2,7 +2,9 @@
 resolver = "2"
 members = [
     "stakhal-core",
+    "stakhal-toolchain",
     "stakhal-ui",
+    "stakhal-cli",
 ]
 
 

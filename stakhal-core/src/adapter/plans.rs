@@ -12,6 +12,8 @@ pub struct CommandSpec {
     pub cwd: PathBuf,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
 }
 
 impl CommandSpec {
@@ -22,7 +24,14 @@ impl CommandSpec {
             args,
             cwd: cwd.into(),
             env: BTreeMap::new(),
+            timeout_s: None,
         }
+    }
+
+    /// Attach a per-command execution timeout in seconds.
+    pub fn with_timeout_s(mut self, timeout_s: u64) -> Self {
+        self.timeout_s = Some(timeout_s);
+        self
     }
 
     /// Return a human-readable shell-like preview string for console banners.
@@ -128,8 +137,15 @@ pub enum Step {
         parity: Parity,
         stop_bits: u8,
     },
+    SerialRelease,
     SerialSend {
         text: String,
+    },
+    PollCommand {
+        send: String,
+        expect_prefix: String,
+        timeout_ms: u32,
+        interval_ms: u32,
     },
     ExpectSerial {
         pattern: String,
@@ -146,6 +162,10 @@ pub struct FlashPlan {
     pub steps: Vec<Step>,
     #[serde(default)]
     pub cleanup: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before_hooks: Vec<CommandSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_hooks: Vec<CommandSpec>,
 }
 
 impl FlashPlan {
@@ -157,5 +177,13 @@ impl FlashPlan {
                 .iter()
                 .chain(self.cleanup.iter())
                 .all(|s| matches!(s, Step::Command(_)))
+    }
+
+    /// Return `true` when any step in `steps` or `cleanup` drives GPIO hardware lines.
+    pub fn has_gpio_steps(&self) -> bool {
+        self.steps
+            .iter()
+            .chain(self.cleanup.iter())
+            .any(|s| matches!(s, Step::Gpio { .. }))
     }
 }

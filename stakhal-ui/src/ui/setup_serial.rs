@@ -103,7 +103,23 @@ pub fn attach_serial_rx_pump(
                         &data,
                     );
 
-                    let parsed_banner = toolchain::traceability::parse_extended_build_banner(&data);
+                    let banner_spec = {
+                        let st = state_timer.borrow();
+                        let proj = st.project.borrow();
+                        let adapter_opt = proj
+                            .selected_adapter_id
+                            .as_deref()
+                            .and_then(|id| proj.adapter_registry.get(id));
+                        toolchain::traceability::resolve_active_banner_spec(
+                            adapter_opt.as_deref(),
+                            proj.project_manifest.as_ref(),
+                        )
+                    };
+                    let parsed_banner =
+                        toolchain::traceability::parse_extended_build_banner_with_spec(
+                            &data,
+                            Some(&banner_spec),
+                        );
                     if let Some(ref banner) = parsed_banner {
                         {
                             let st = state_timer.borrow();

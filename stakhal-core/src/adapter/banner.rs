@@ -50,21 +50,39 @@ fn is_bare_commit_hash(token: &str) -> bool {
     (6..=64).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Classify a serial line using custom banner prefixes (for example from `BannerSpec`).
-pub fn classify_banner_with_prefixes(line: &str, prefixes: &[&str]) -> BannerKind {
-    let mut extracted_token: Option<&str> = None;
+/// Find a matching `BannerSpec` prefix inside `line` and return the trimmed trailing slice.
+pub fn extract_banner_after_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    let trimmed = line.trim();
     for prefix in prefixes {
         if prefix.is_empty() {
             continue;
         }
-        if let Some(idx) = line.find(prefix) {
-            let after = line[idx + prefix.len()..]
-                .trim_matches(|c: char| c == '\r' || c == '\n')
-                .trim();
-            extracted_token = after.split_whitespace().next();
-            break;
+        if let Some(idx) = trimmed.find(prefix) {
+            return Some(trimmed[idx + prefix.len()..].trim());
         }
     }
+    None
+}
+
+/// Extract and trim the banner value after any matching `BannerSpec` prefix,
+/// or return the trimmed input verbatim when no prefix is present (bare value form).
+pub fn extract_banner_value<'a>(input: &'a str, prefixes: &[&str]) -> &'a str {
+    let trimmed = input.trim();
+    extract_banner_after_prefix(trimmed, prefixes).unwrap_or(trimmed)
+}
+
+/// Normalize both `actual` and `expected` by stripping any matching `BannerSpec` prefix
+/// and surrounding whitespace, then compare the resulting banner values.
+pub fn banner_values_match(actual: &str, expected: &str, prefixes: &[&str]) -> bool {
+    let actual_val = extract_banner_value(actual, prefixes);
+    let expected_val = extract_banner_value(expected, prefixes);
+    !actual_val.is_empty() && actual_val == expected_val
+}
+
+/// Classify a serial line using custom banner prefixes (for example from `BannerSpec`).
+pub fn classify_banner_with_prefixes(line: &str, prefixes: &[&str]) -> BannerKind {
+    let extracted_token = extract_banner_after_prefix(line, prefixes)
+        .and_then(|after| after.split_whitespace().next());
 
     let Some(token) = extracted_token else {
         return BannerKind::Unknown;

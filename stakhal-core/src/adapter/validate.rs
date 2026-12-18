@@ -1,4 +1,7 @@
-use crate::adapter::plans::{FlashPlan, GpioAction, LogicalLine, Step};
+use crate::adapter::plans::{CommandSpec, FlashPlan, GpioAction, LogicalLine, Step};
+
+/// Default serial command allowlist enforced for headless operations.
+pub const DEFAULT_SERIAL_ALLOWLIST: &[&str] = &["STOP", "BUILD", "STAGE", "POS"];
 
 /// Typed validation errors for pure-data `FlashPlan` checks.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
@@ -13,6 +16,14 @@ pub enum PlanError {
     InvalidRegex { pattern: String, reason: String },
     #[error("ExpectSerial step for pattern '{pattern}' must have a non-zero timeout")]
     ZeroTimeout { pattern: String },
+    #[error("PollCommand '{command}' must have a non-zero timeout_ms")]
+    ZeroPollTimeout { command: String },
+    #[error("PollCommand '{command}' must have a non-zero interval_ms")]
+    ZeroPollInterval { command: String },
+    #[error("serial command '{command}' is not in the allowlist")]
+    CommandNotAllowed { command: String },
+    #[error("serial-using command '{program}' must be preceded by SerialRelease")]
+    SerialNotReleasedBeforeCommand { program: String },
 }
 
 /// Validate regex pattern syntax without adding a runtime regex crate dependency.
@@ -183,12 +194,55 @@ fn validate_repetition_bounds(inner: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_step(step: &Step, in_cleanup: bool) -> Result<(), PlanError> {
+/// Return `true` when `cmd` accesses a host serial device (such as `stm32flash` or `/dev/tty*`).
+pub fn command_uses_serial_port(cmd: &CommandSpec) -> bool {
+    let prog_name = std::path::Path::new(&cmd.program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&cmd.program);
+    if prog_name.eq_ignore_ascii_case("stm32flash") {
+        return true;
+    }
+    cmd.args.iter().any(|arg| {
+        arg.starts_with("/dev/tty")
+            || arg.starts_with("/dev/serial")
+            || arg.starts_with("/dev/cu.")
+            || (arg.starts_with("COM")
+                && arg.len() > 3
+                && arg[3..].bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn validate_step(step: &Step, in_cleanup: bool, allowlist: &[&str]) -> Result<(), PlanError> {
     match step {
         Step::Gpio {
             line: LogicalLine::Nrst,
             action: GpioAction::DriveHigh,
         } => Err(PlanError::NrstDrivenHigh { in_cleanup }),
+        Step::PollCommand {
+            send,
+            timeout_ms,
+            interval_ms,
+            ..
+        } => {
+            let trimmed = send.trim();
+            if trimmed.is_empty() || !allowlist.contains(&trimmed) {
+                return Err(PlanError::CommandNotAllowed {
+                    command: send.clone(),
+                });
+            }
+            if *timeout_ms == 0 {
+                return Err(PlanError::ZeroPollTimeout {
+                    command: send.clone(),
+                });
+            }
+            if *interval_ms == 0 {
+                return Err(PlanError::ZeroPollInterval {
+                    command: send.clone(),
+                });
+            }
+            Ok(())
+        }
         Step::ExpectSerial {
             pattern,
             timeout_ms,
@@ -207,35 +261,62 @@ fn validate_step(step: &Step, in_cleanup: bool) -> Result<(), PlanError> {
     }
 }
 
-/// Validate safety and structural invariants of a `FlashPlan`.
+/// Validate safety and structural invariants of a `FlashPlan` using `DEFAULT_SERIAL_ALLOWLIST`.
 ///
 /// Rules enforced:
 /// - `steps` must not be empty.
 /// - Any plan that drives `Boot0` high in `steps` must include a `cleanup` step driving `Boot0` low.
 /// - `Nrst` is never driven high (`DriveLow` or `ReleaseInput` only).
 /// - Every `ExpectSerial` has a valid regex pattern and non-zero timeout.
+/// - Every `PollCommand` sends an allowlisted command and has non-zero `timeout_ms` and `interval_ms`.
+/// - Any `Command` step that uses a serial port must not execute while serial is still open without `SerialRelease`.
 pub fn validate_flash_plan(plan: &FlashPlan) -> Result<(), PlanError> {
+    validate_flash_plan_with_allowlist(plan, DEFAULT_SERIAL_ALLOWLIST)
+}
+
+/// Validate safety and structural invariants of a `FlashPlan` against a caller-supplied serial allowlist.
+pub fn validate_flash_plan_with_allowlist(
+    plan: &FlashPlan,
+    allowlist: &[&str],
+) -> Result<(), PlanError> {
     if plan.steps.is_empty() {
         return Err(PlanError::EmptySteps);
     }
 
     let mut drives_boot0_high = false;
+    let mut serial_open = false;
+    let mut serial_released = false;
     for step in &plan.steps {
-        validate_step(step, false)?;
-        if matches!(
-            step,
+        validate_step(step, false, allowlist)?;
+        match step {
             Step::Gpio {
                 line: LogicalLine::Boot0,
                 action: GpioAction::DriveHigh,
+            } => {
+                drives_boot0_high = true;
             }
-        ) {
-            drives_boot0_high = true;
+            Step::SerialConfig { .. } => {
+                serial_open = true;
+                serial_released = false;
+            }
+            Step::SerialRelease => {
+                serial_open = false;
+                serial_released = true;
+            }
+            Step::Command(cmd)
+                if command_uses_serial_port(cmd) && (serial_open || !serial_released) =>
+            {
+                return Err(PlanError::SerialNotReleasedBeforeCommand {
+                    program: cmd.program.clone(),
+                });
+            }
+            _ => {}
         }
     }
 
     let mut cleanup_drives_boot0_low = false;
     for step in &plan.cleanup {
-        validate_step(step, true)?;
+        validate_step(step, true, allowlist)?;
         if matches!(
             step,
             Step::Gpio {

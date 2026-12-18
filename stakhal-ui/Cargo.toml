@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 stakhal-core = { path = "../stakhal-core" }
+stakhal-toolchain = { path = "../stakhal-toolchain", features = ["serial"] }
 gtk4 = { package = "gtk4", version = "0.9", features = ["v4_6"] }
 libadwaita = { package = "libadwaita", version = "0.7", features = ["v1_1"] }
 serde = { version = "1.0", features = ["derive"] }
