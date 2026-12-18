@@ -8,7 +8,8 @@ use crate::exec::types::{
     SerialSettings,
 };
 use stakhal_core::adapter::{
-    classify_banner_with_prefixes, validate_flash_plan, BannerKind, CommandSpec, FlashPlan, Step,
+    banner_values_match, classify_banner_with_prefixes, validate_flash_plan, BannerKind,
+    CommandSpec, FlashPlan, Step,
 };
 #[cfg(feature = "uart-bootloader")]
 use stakhal_core::adapter::{GpioAction, Parity};
@@ -684,7 +685,17 @@ pub fn execute_flash_plan(
                     guard.env.skip_if_banner_equals.as_deref(),
                     preflight_banner.as_deref(),
                 ) {
-                    if actual.trim() == expected.trim() {
+                    let prefixes: Vec<&str> = if guard.env.banner_prefixes.is_empty() {
+                        vec!["AA_BUILD:", "STAKHAL_BUILD:"]
+                    } else {
+                        guard
+                            .env
+                            .banner_prefixes
+                            .iter()
+                            .map(String::as_str)
+                            .collect()
+                    };
+                    if banner_values_match(actual, expected, &prefixes) {
                         skipped_as_current = true;
                         guard.events.emit(ExecEvent::FlashSkippedAsCurrent {
                             banner: actual.to_string(),

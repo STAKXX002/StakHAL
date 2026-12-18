@@ -1,10 +1,11 @@
 use clap::ValueEnum;
 use serde::Serialize;
 use stakhal_core::adapter::{
-    classify_banner_with_prefixes, load_manifest_from_dir, merge_profile_with_manifest,
-    resolve_adapter_with_manifest, resolve_effective_plans, validate_flash_plan, AdapterProfile,
-    AdapterRegistry, BannerKind, BannerSpec, BuildPlan, DetectionOutcome, FlashPlan, Parity,
-    ProjectAdapter, ProjectManifest, ResolvedAdapterSelection, Step,
+    banner_values_match, classify_banner_with_prefixes, extract_banner_value,
+    load_manifest_from_dir, merge_profile_with_manifest, resolve_adapter_with_manifest,
+    resolve_effective_plans, validate_flash_plan, AdapterProfile, AdapterRegistry, BannerKind,
+    BannerSpec, BuildPlan, DetectionOutcome, FlashPlan, Parity, ProjectAdapter, ProjectManifest,
+    ResolvedAdapterSelection, Step,
 };
 use stakhal_toolchain::builder::{detect_build_system, resolve_artifact_for_build_plan};
 use stakhal_toolchain::exec::{
@@ -1077,13 +1078,13 @@ pub fn validate_captured_banner(
         ));
     }
     if let Some(expected) = expect {
-        if actual_banner.trim() != expected.trim() {
+        if !banner_values_match(actual_banner, expected, prefixes) {
             return Err((
                 CliExitCode::BannerRejected,
                 format!(
                     "banner mismatch: expected '{}', got '{}'",
-                    expected.trim(),
-                    actual_banner.trim()
+                    extract_banner_value(expected, prefixes),
+                    extract_banner_value(actual_banner, prefixes)
                 ),
             ));
         }
@@ -1115,7 +1116,20 @@ pub fn banner_command_with_backend(
     };
     let allowlist = default_serial_allowlist();
     let cancel = CancelToken::new();
-    let prefix = opts.prefix.as_deref().unwrap_or("AA_BUILD:");
+    let mut prefixes: Vec<&str> = Vec::new();
+    if let Some(p) = opts.prefix.as_deref() {
+        prefixes.push(p);
+    }
+    for p in ["AA_BUILD:", "STAKHAL_BUILD:"] {
+        if !prefixes.contains(&p) {
+            prefixes.push(p);
+        }
+    }
+    let poll_prefixes: Vec<&str> = if let Some(p) = opts.prefix.as_deref() {
+        vec![p]
+    } else {
+        prefixes.clone()
+    };
     let mut sink = CliEventSink {
         json: opts.json,
         out,
@@ -1130,7 +1144,14 @@ pub fn banner_command_with_backend(
                 return emit_error(code, &e.to_string(), opts.json, out, err);
             }
         };
-        session.poll_command("BUILD", prefix, opts.timeout_ms, 300, &cancel, &mut sink)
+        session.poll_command_any_prefix(
+            "BUILD",
+            &poll_prefixes,
+            opts.timeout_ms,
+            300,
+            &cancel,
+            &mut sink,
+        )
     };
     if serial.is_open() {
         let _ = serial.close();
@@ -1144,13 +1165,6 @@ pub fn banner_command_with_backend(
         }
     };
 
-    let mut prefixes: Vec<&str> = vec![prefix];
-    for p in ["AA_BUILD:", "STAKHAL_BUILD:"] {
-        if !prefixes.contains(&p) {
-            prefixes.push(p);
-        }
-    }
-
     let classification =
         validate_captured_banner(&banner, &prefixes, opts.expect.as_deref(), opts.allow_dirty);
 
@@ -1158,7 +1172,7 @@ pub fn banner_command_with_backend(
     let matched_expect = opts
         .expect
         .as_deref()
-        .map(|exp| banner.trim() == exp.trim());
+        .map(|exp| banner_values_match(&banner, exp, &prefixes));
 
     if opts.json {
         emit_json_line(

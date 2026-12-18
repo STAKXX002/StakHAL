@@ -6,7 +6,10 @@ pub mod stm32;
 pub mod traits;
 pub mod validate;
 
-pub use banner::{classify_banner, classify_banner_with_prefixes, BannerKind};
+pub use banner::{
+    banner_values_match, classify_banner, classify_banner_with_prefixes, extract_banner_value,
+    BannerKind,
+};
 pub use manifest::{
     apply_manifest_to_banner_spec, apply_manifest_to_build_plan, apply_manifest_to_flash_plan,
     load_manifest_from_dir, merge_profile_with_manifest, parse_manifest_str,

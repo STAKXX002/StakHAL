@@ -72,6 +72,27 @@ impl<'a> SerialSession<'a> {
         cancel: &CancelToken,
         events: &mut dyn EventSink,
     ) -> Result<String, ExecError> {
+        self.poll_command_any_prefix(
+            send,
+            &[expect_prefix],
+            timeout_ms,
+            interval_ms,
+            cancel,
+            events,
+        )
+    }
+
+    /// Repeatedly send an allowlisted command every `interval_ms` until an incoming line
+    /// starts with any prefix in `expect_prefixes` or `timeout_ms` elapses.
+    pub fn poll_command_any_prefix(
+        &mut self,
+        send: &str,
+        expect_prefixes: &[&str],
+        timeout_ms: u32,
+        interval_ms: u32,
+        cancel: &CancelToken,
+        events: &mut dyn EventSink,
+    ) -> Result<String, ExecError> {
         let _ = self.check_allowed(send)?;
         let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
         let interval = Duration::from_millis(u64::from(interval_ms.max(1)));
@@ -100,7 +121,7 @@ impl<'a> SerialSession<'a> {
                         direction: SerialDirection::Rx,
                         line: clean.to_string(),
                     });
-                    if clean.starts_with(expect_prefix) {
+                    if expect_prefixes.iter().any(|p| clean.starts_with(p)) {
                         return Ok(clean.to_string());
                     }
                 } else {
