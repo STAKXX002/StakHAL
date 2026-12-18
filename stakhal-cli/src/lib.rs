@@ -971,25 +971,38 @@ pub fn flash_command_with_backends<'a>(
     };
 
     let prefixes_ref: Vec<&str> = banner_spec.prefixes.iter().map(String::as_str).collect();
-    if !report.skipped_as_current {
+    let mut verified_summary: Option<(String, BannerKind)> = None;
+    if report.skipped_as_current {
+        if let Some(ref pre_banner) = report.preflight_banner {
+            let val = extract_banner_value(pre_banner, &prefixes_ref).to_string();
+            let kind = classify_banner_with_prefixes(pre_banner, &prefixes_ref);
+            verified_summary = Some((val, kind));
+        }
+    } else {
         match &report.post_flash_banner {
             Some(actual_banner) => {
-                if let Err((code, msg)) = validate_captured_banner(
+                match validate_captured_banner(
                     actual_banner,
                     &prefixes_ref,
                     opts.expect.as_deref(),
                     opts.allow_dirty,
+                    "flash completed, but the board reports",
                 ) {
-                    return emit_error(code, &msg, opts.json, out, err);
+                    Ok((val, kind)) => {
+                        verified_summary = Some((val, kind));
+                    }
+                    Err((code, msg)) => {
+                        return emit_error(code, &msg, opts.json, out, err);
+                    }
                 }
             }
             None => {
                 if let Some(ref expected) = opts.expect {
+                    let expected_val = extract_banner_value(expected, &prefixes_ref);
                     return emit_error(
                         CliExitCode::BannerRejected,
                         &format!(
-                            "expected post-flash banner '{}' but plan captured none",
-                            expected.trim()
+                            "flash completed, but the board reports no banner instead of the expected {expected_val}"
                         ),
                         opts.json,
                         out,
@@ -998,6 +1011,11 @@ pub fn flash_command_with_backends<'a>(
                 }
             }
         }
+    }
+
+    if let Some((ref val, ref kind)) = verified_summary {
+        let target: &mut dyn Write = if opts.json { err } else { out };
+        let _ = writeln!(target, "verified: {val} ({})", banner_kind_label(kind));
     }
 
     if opts.json {
@@ -1056,18 +1074,30 @@ struct BannerJsonEvent {
     matched_expect: Option<bool>,
 }
 
+pub fn banner_kind_label(kind: &BannerKind) -> &'static str {
+    match kind {
+        BannerKind::Release(_) => "Release",
+        BannerKind::Dev(_) => "Dev",
+        BannerKind::Dirty => "Dirty",
+        BannerKind::Unknown => "Unknown",
+    }
+}
+
 pub fn validate_captured_banner(
     actual_banner: &str,
     prefixes: &[&str],
     expect: Option<&str>,
     allow_dirty: bool,
-) -> Result<BannerKind, (CliExitCode, String)> {
+    mismatch_lead: &str,
+) -> Result<(String, BannerKind), (CliExitCode, String)> {
     let kind = classify_banner_with_prefixes(actual_banner, prefixes);
+    let actual_val = extract_banner_value(actual_banner, prefixes).to_string();
+    let kind_label = banner_kind_label(&kind);
     if matches!(kind, BannerKind::Dirty) && !allow_dirty {
         return Err((
             CliExitCode::BannerRejected,
             format!(
-                "rejected dirty firmware banner '{actual_banner}' (pass --allow-dirty to override)"
+                "rejected dirty firmware banner '{actual_val}' ({kind_label}) (pass --allow-dirty to override)"
             ),
         ));
     }
@@ -1079,17 +1109,16 @@ pub fn validate_captured_banner(
     }
     if let Some(expected) = expect {
         if !banner_values_match(actual_banner, expected, prefixes) {
+            let expected_val = extract_banner_value(expected, prefixes);
             return Err((
                 CliExitCode::BannerRejected,
                 format!(
-                    "banner mismatch: expected '{}', got '{}'",
-                    extract_banner_value(expected, prefixes),
-                    extract_banner_value(actual_banner, prefixes)
+                    "{mismatch_lead} {actual_val} ({kind_label}) instead of the expected {expected_val}"
                 ),
             ));
         }
     }
-    Ok(kind)
+    Ok((actual_val, kind))
 }
 
 pub fn banner_command(
@@ -1165,8 +1194,13 @@ pub fn banner_command_with_backend(
         }
     };
 
-    let classification =
-        validate_captured_banner(&banner, &prefixes, opts.expect.as_deref(), opts.allow_dirty);
+    let classification = validate_captured_banner(
+        &banner,
+        &prefixes,
+        opts.expect.as_deref(),
+        opts.allow_dirty,
+        "the board reports",
+    );
 
     let kind_for_report = classify_banner_with_prefixes(&banner, &prefixes);
     let matched_expect = opts
@@ -1193,7 +1227,11 @@ pub fn banner_command_with_backend(
     }
 
     match classification {
-        Ok(_) => CliExitCode::Ok,
+        Ok((val, kind)) => {
+            let target: &mut dyn Write = if opts.json { err } else { out };
+            let _ = writeln!(target, "verified: {val} ({})", banner_kind_label(&kind));
+            CliExitCode::Ok
+        }
         Err((code, msg)) => emit_error(code, &msg, opts.json, out, err),
     }
 }

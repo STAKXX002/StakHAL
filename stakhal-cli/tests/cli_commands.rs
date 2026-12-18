@@ -446,7 +446,7 @@ fn cli_banner_command_classifies_and_compares() {
     assert_eq!(code, CliExitCode::Ok);
     let stdout = String::from_utf8(out).unwrap();
     assert!(stdout.contains("AA_BUILD: v0.6.0-3-g1234abcd"));
-    assert!(stdout.contains("Dev("));
+    assert!(stdout.contains("verified: v0.6.0-3-g1234abcd (Dev)"));
 
     // Mismatch -> exit 2
     let mut serial_bad = FakeSerialBackend::new();
@@ -659,6 +659,20 @@ fn cli_flash_expect_accepts_bare_and_full_forms_both_prefixes_whitespace_and_dir
             CliExitCode::BannerRejected
         };
         assert_eq!(code, expected_code, "case '{label}'");
+        if should_ok {
+            let stdout = String::from_utf8(out).unwrap();
+            assert!(
+                stdout.contains("verified: "),
+                "expected 'verified: <value> (<kind>)' in stdout for '{label}', got: {stdout}"
+            );
+        }
+        if label.starts_with("real mismatch") {
+            let stderr = String::from_utf8(err).unwrap();
+            assert!(
+                stderr.contains("flash completed, but the board reports v1.2.1 (Release) instead of the expected v1.2.0"),
+                "unexpected mismatch stderr for '{label}': {stderr}"
+            );
+        }
     }
 
     // STAKHAL_BUILD: prefix end-to-end
