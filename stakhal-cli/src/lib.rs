@@ -9,9 +9,9 @@ use stakhal_core::adapter::{
 };
 use stakhal_toolchain::builder::{detect_build_system, resolve_artifact_for_build_plan};
 use stakhal_toolchain::exec::{
-    default_serial_allowlist, execute_flash_plan, CancelToken, CommandRunner, EventSink, ExecEnv,
-    ExecError, ExecEvent, ExecReport, OutputStream, RealCommandRunner, SerialBackend,
-    SerialSession, SerialSettings, SerialportBackend,
+    default_serial_allowlist, execute_flash_plan, split_command_output_lines, CancelToken,
+    CommandRunner, EventSink, ExecEnv, ExecError, ExecEvent, ExecReport, OutputStream,
+    RealCommandRunner, SerialBackend, SerialSession, SerialSettings, SerialportBackend,
 };
 #[cfg(feature = "uart-bootloader")]
 use stakhal_toolchain::exec::{GpioBackend, GpioCdevBackend, GpioLineMap};
@@ -748,21 +748,23 @@ pub fn build_command_with_runner(
             let _ = writeln!(out, "[{phase}] {cmd_str}");
         }
 
-        let mut on_line = |stream: OutputStream, line: &str| {
-            if json {
-                emit_json_line(
-                    out,
-                    &BuildStepJsonEvent {
-                        event: "build_output",
-                        phase,
-                        command: cmd_str.clone(),
-                        stream: Some(stream),
-                        line: Some(line.to_string()),
-                    },
-                );
-                let _ = writeln!(err, "  {line}");
-            } else {
-                let _ = writeln!(out, "  {line}");
+        let mut on_line = |stream: OutputStream, raw: &str| {
+            for line in split_command_output_lines(raw) {
+                if json {
+                    emit_json_line(
+                        out,
+                        &BuildStepJsonEvent {
+                            event: "build_output",
+                            phase,
+                            command: cmd_str.clone(),
+                            stream: Some(stream),
+                            line: Some(line.to_string()),
+                        },
+                    );
+                    let _ = writeln!(err, "  {line}");
+                } else {
+                    let _ = writeln!(out, "  {line}");
+                }
             }
         };
 

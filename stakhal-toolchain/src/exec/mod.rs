@@ -18,7 +18,7 @@ pub use serial_backend::SerialportBackend;
 pub use serial_session::SerialSession;
 #[cfg(feature = "uart-bootloader")]
 pub use traits::GpioBackend;
-pub use traits::{CommandRunner, RealCommandRunner, SerialBackend};
+pub use traits::{split_command_output_lines, CommandRunner, RealCommandRunner, SerialBackend};
 pub use types::{
     default_serial_allowlist, CancelToken, CommandExitStatus, EventSink, ExecError, ExecEvent,
     ExecReport, FnEventSink, GpioLevel, HookPhase, NoopEventSink, OutputStream, SerialDirection,

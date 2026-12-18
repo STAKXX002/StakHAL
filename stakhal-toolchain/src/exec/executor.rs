@@ -2,10 +2,10 @@ use crate::exec::lock::{FlashLock, DEFAULT_FLASH_LOCK_PATH};
 use crate::exec::serial_session::SerialSession;
 #[cfg(feature = "uart-bootloader")]
 use crate::exec::traits::GpioBackend;
-use crate::exec::traits::{CommandRunner, SerialBackend};
+use crate::exec::traits::{split_command_output_lines, CommandRunner, SerialBackend};
 use crate::exec::types::{
     default_serial_allowlist, CancelToken, EventSink, ExecError, ExecEvent, ExecReport, HookPhase,
-    SerialSettings,
+    OutputStream, SerialSettings,
 };
 use stakhal_core::adapter::{
     banner_values_match, classify_banner_with_prefixes, validate_flash_plan, BannerKind,
@@ -183,6 +183,21 @@ impl Drop for CleanupGuard<'_, '_> {
     }
 }
 
+fn emit_split_command_output(
+    stream: OutputStream,
+    raw: &str,
+    events: &mut dyn EventSink,
+    mut inspect: impl FnMut(&str),
+) {
+    for line in split_command_output_lines(raw) {
+        inspect(line);
+        events.emit(ExecEvent::CommandOutput {
+            stream,
+            line: line.to_string(),
+        });
+    }
+}
+
 fn run_hook(
     phase: HookPhase,
     index: usize,
@@ -199,11 +214,8 @@ fn run_hook(
         command: cmd_str.clone(),
     });
 
-    let mut on_line = |stream, line: &str| {
-        events.emit(ExecEvent::CommandOutput {
-            stream,
-            line: line.to_string(),
-        });
+    let mut on_line = |stream, raw: &str| {
+        emit_split_command_output(stream, raw, events, |_| {});
     };
 
     let run_res = runner.run(spec, cancel, &mut on_line);
@@ -271,11 +283,8 @@ fn run_swd_flash_command(
             method: "swd".to_string(),
         });
 
-        let mut on_line = |stream, line: &str| {
-            events.emit(ExecEvent::CommandOutput {
-                stream,
-                line: line.to_string(),
-            });
+        let mut on_line = |stream, raw: &str| {
+            emit_split_command_output(stream, raw, events, |_| {});
         };
 
         match env.command_runner.run(spec, &env.cancel, &mut on_line) {
@@ -335,13 +344,11 @@ fn run_uart_flash_command(
         });
 
         let mut write_started = false;
-        let mut on_line = |stream, line: &str| {
-            if line.contains("Write to memory") {
-                write_started = true;
-            }
-            events.emit(ExecEvent::CommandOutput {
-                stream,
-                line: line.to_string(),
+        let mut on_line = |stream, raw: &str| {
+            emit_split_command_output(stream, raw, events, |line| {
+                if line.contains("Write to memory") {
+                    write_started = true;
+                }
             });
         };
 
@@ -397,11 +404,8 @@ fn run_non_flash_step(
 ) -> Result<(), ExecError> {
     match step {
         Step::Command(spec) => {
-            let mut on_line = |stream, line: &str| {
-                events.emit(ExecEvent::CommandOutput {
-                    stream,
-                    line: line.to_string(),
-                });
+            let mut on_line = |stream, raw: &str| {
+                emit_split_command_output(stream, raw, events, |_| {});
             };
             let status = env.command_runner.run(spec, &env.cancel, &mut on_line)?;
             if !status.success {
@@ -953,5 +957,36 @@ mod tests {
             }
         ));
         assert_eq!(fake_runner.recorded_calls().len(), 3);
+    }
+
+    #[test]
+    fn command_output_splits_on_cr_and_lf() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = FakeCommandRunner::new();
+        runner.push_result(FakeCommandResult::Exit {
+            status: crate::exec::CommandExitStatus::ok(),
+            stdout: vec!["a\rb\rc\n".to_string()],
+            stderr: vec![],
+        });
+        let mut serial = FakeSerialBackend::new();
+        let mut env = ExecEnv::new(&runner, &mut serial, "/dev/serial0");
+        env.lock_path = Some(dir.path().join("flash.lock"));
+        let mut sink = VecEventSink::default();
+
+        let plan = FlashPlan {
+            steps: vec![Step::Command(CommandSpec::new("st-flash", vec![], "."))],
+            ..Default::default()
+        };
+
+        execute_flash_plan(&plan, &mut env, &mut sink).unwrap();
+        let lines: Vec<&str> = sink
+            .events
+            .iter()
+            .filter_map(|ev| match ev {
+                ExecEvent::CommandOutput { line, .. } => Some(line.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, vec!["a", "b", "c"]);
     }
 }

@@ -4,11 +4,62 @@ use crate::exec::types::{CancelToken, CommandExitStatus, ExecError, OutputStream
 use stakhal_core::adapter::CommandSpec;
 #[cfg(feature = "uart-bootloader")]
 use stakhal_core::adapter::LogicalLine;
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Split raw command output chunks on both `\r` and `\n`, dropping empty terminators
+/// so progress updates from tools like `st-flash` and `stm32flash` arrive line-by-line.
+pub fn split_command_output_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['\r', '\n']).filter(|s| !s.is_empty())
+}
+
+fn stream_cr_lf_lines<R: Read>(
+    mut reader: R,
+    stream: OutputStream,
+    tx: mpsc::Sender<(OutputStream, String)>,
+) {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    let mut last_was_cr = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                if !buf.is_empty() {
+                    let _ = tx.send((stream, String::from_utf8_lossy(&buf).into_owned()));
+                }
+                break;
+            }
+            Ok(n) => {
+                for &b in &chunk[..n] {
+                    if b == b'\r' {
+                        if !buf.is_empty() {
+                            let _ = tx.send((stream, String::from_utf8_lossy(&buf).into_owned()));
+                            buf.clear();
+                        }
+                        last_was_cr = true;
+                    } else if b == b'\n' {
+                        if last_was_cr && buf.is_empty() {
+                            last_was_cr = false;
+                            continue;
+                        }
+                        last_was_cr = false;
+                        if !buf.is_empty() {
+                            let _ = tx.send((stream, String::from_utf8_lossy(&buf).into_owned()));
+                            buf.clear();
+                        }
+                    } else {
+                        last_was_cr = false;
+                        buf.push(b);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
 
 /// Executes external host commands (`st-flash`, `openocd`, `stm32flash`, hooks).
 pub trait CommandRunner: Send + Sync {
@@ -66,21 +117,11 @@ impl CommandRunner for RealCommandRunner {
         let (tx, rx) = mpsc::channel::<(OutputStream, String)>();
         let stdout_handle = child.stdout.take().map(|out| {
             let tx_out = tx.clone();
-            thread::spawn(move || {
-                let reader = BufReader::new(out);
-                for line in reader.lines().map_while(Result::ok) {
-                    let _ = tx_out.send((OutputStream::Stdout, line));
-                }
-            })
+            thread::spawn(move || stream_cr_lf_lines(out, OutputStream::Stdout, tx_out))
         });
         let stderr_handle = child.stderr.take().map(|err| {
             let tx_err = tx.clone();
-            thread::spawn(move || {
-                let reader = BufReader::new(err);
-                for line in reader.lines().map_while(Result::ok) {
-                    let _ = tx_err.send((OutputStream::Stderr, line));
-                }
-            })
+            thread::spawn(move || stream_cr_lf_lines(err, OutputStream::Stderr, tx_err))
         });
         drop(tx);
 
