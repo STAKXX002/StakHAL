@@ -552,3 +552,298 @@ fn golden_dry_run_output_for_all_three_programmers() {
         );
     }
 }
+
+fn create_aa_ns_stm_project(root: &Path) {
+    fs::create_dir_all(root.join("Src")).unwrap();
+    fs::create_dir_all(root.join("build")).unwrap();
+    fs::write(
+        root.join("aa_ns_stm_port.ioc"),
+        "Mcu.Family=STM32F4\nMcu.Name=STM32F446RETx\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Makefile"),
+        "TARGET = aa_ns_stm\nBUILD_DIR = build\nC_SOURCES = Src/main.c\n",
+    )
+    .unwrap();
+    fs::write(root.join("Src/main.c"), "int main(void) { return 0; }\n").unwrap();
+    fs::write(root.join("build/aa_ns_stm.bin"), b"FAKEBIN").unwrap();
+}
+
+#[test]
+fn cli_flash_expect_accepts_bare_and_full_forms_both_prefixes_whitespace_and_dirty() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_minimal_stm32_project(tmp.path(), None);
+
+    let aa_cases = [
+        ("bare release", "AA_BUILD: v1.2.0", "v1.2.0", false, true),
+        (
+            "full release with whitespace",
+            "AA_BUILD:   v1.2.0  ",
+            "  AA_BUILD: v1.2.0  ",
+            false,
+            true,
+        ),
+        (
+            "bare with surrounding whitespace",
+            "AA_BUILD: v1.2.0",
+            "  v1.2.0\t",
+            false,
+            true,
+        ),
+        (
+            "dirty rejected without --allow-dirty even when expect matches bare",
+            "AA_BUILD: baf24479-dirty",
+            "baf24479-dirty",
+            false,
+            false,
+        ),
+        (
+            "dirty accepted bare with --allow-dirty",
+            "AA_BUILD: baf24479-dirty",
+            "baf24479-dirty",
+            true,
+            true,
+        ),
+        (
+            "dirty accepted full with --allow-dirty",
+            "AA_BUILD: baf24479-dirty",
+            "AA_BUILD: baf24479-dirty",
+            true,
+            true,
+        ),
+        (
+            "real mismatch bare",
+            "AA_BUILD: v1.2.1",
+            "v1.2.0",
+            false,
+            false,
+        ),
+        (
+            "real mismatch full",
+            "AA_BUILD: v1.2.1",
+            "AA_BUILD: v1.2.0",
+            false,
+            false,
+        ),
+    ];
+
+    for (idx, (label, post_line, expect_arg, allow_dirty, should_ok)) in
+        aa_cases.into_iter().enumerate()
+    {
+        let runner = FakeCommandRunner::new();
+        let mut serial = FakeSerialBackend::new();
+        serial.push_rx_line("AA_BUILD: v1.0.0");
+        serial.push_rx_line(post_line);
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = flash_command_with_backends(
+            tmp.path(),
+            &FlashOptions {
+                expect: Some(expect_arg.to_string()),
+                allow_dirty,
+                lock_path: Some(tmp.path().join(format!("aa-{idx}.lock"))),
+                ..Default::default()
+            },
+            &runner,
+            &mut serial,
+            #[cfg(feature = "uart-bootloader")]
+            None,
+            &mut out,
+            &mut err,
+        );
+        let expected_code = if should_ok {
+            CliExitCode::Ok
+        } else {
+            CliExitCode::BannerRejected
+        };
+        assert_eq!(code, expected_code, "case '{label}'");
+    }
+
+    // STAKHAL_BUILD: prefix end-to-end
+    let stm_tmp = tempfile::tempdir().unwrap();
+    create_aa_ns_stm_project(stm_tmp.path());
+    for (idx, expect_arg) in ["v1.2.0", "  STAKHAL_BUILD:  v1.2.0  "]
+        .into_iter()
+        .enumerate()
+    {
+        let runner = FakeCommandRunner::new();
+        let mut serial = FakeSerialBackend::new();
+        serial.push_rx_line("STAKHAL_BUILD: v1.0.0");
+        serial.push_rx_line("STAKHAL_BUILD: v1.2.0");
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = flash_command_with_backends(
+            stm_tmp.path(),
+            &FlashOptions {
+                expect: Some(expect_arg.to_string()),
+                lock_path: Some(stm_tmp.path().join(format!("stm-{idx}.lock"))),
+                ..Default::default()
+            },
+            &runner,
+            &mut serial,
+            #[cfg(feature = "uart-bootloader")]
+            None,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, CliExitCode::Ok, "STAKHAL_BUILD expect={expect_arg}");
+    }
+}
+
+#[test]
+fn cli_flash_skip_if_current_accepts_both_expect_forms_prefixes_and_whitespace() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_minimal_stm32_project(tmp.path(), None);
+
+    for (idx, (preflight, expect_arg)) in [
+        ("AA_BUILD: v1.2.0", "v1.2.0"),
+        ("AA_BUILD: v1.2.0", "  v1.2.0  "),
+        ("AA_BUILD: baf24479-dirty", "baf24479-dirty"),
+        ("AA_BUILD: baf24479-dirty", "AA_BUILD: baf24479-dirty"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let runner = FakeCommandRunner::new();
+        let mut serial = FakeSerialBackend::new();
+        serial.push_rx_line(preflight);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = flash_command_with_backends(
+            tmp.path(),
+            &FlashOptions {
+                expect: Some(expect_arg.to_string()),
+                skip_if_current: true,
+                lock_path: Some(tmp.path().join(format!("skip-{idx}.lock"))),
+                ..Default::default()
+            },
+            &runner,
+            &mut serial,
+            #[cfg(feature = "uart-bootloader")]
+            None,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, CliExitCode::Ok);
+        assert!(
+            runner.recorded_calls().is_empty(),
+            "must skip flashing when preflight '{preflight}' matches --expect '{expect_arg}'"
+        );
+    }
+
+    // STAKHAL_BUILD: prefix skip-if-current with bare and full --expect
+    let stm_tmp = tempfile::tempdir().unwrap();
+    create_aa_ns_stm_project(stm_tmp.path());
+    for (idx, expect_arg) in ["v1.2.0", "STAKHAL_BUILD: v1.2.0"].into_iter().enumerate() {
+        let runner = FakeCommandRunner::new();
+        let mut serial = FakeSerialBackend::new();
+        serial.push_rx_line("STAKHAL_BUILD: v1.2.0");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = flash_command_with_backends(
+            stm_tmp.path(),
+            &FlashOptions {
+                expect: Some(expect_arg.to_string()),
+                skip_if_current: true,
+                lock_path: Some(stm_tmp.path().join(format!("stmskip-{idx}.lock"))),
+                ..Default::default()
+            },
+            &runner,
+            &mut serial,
+            #[cfg(feature = "uart-bootloader")]
+            None,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, CliExitCode::Ok);
+        assert!(runner.recorded_calls().is_empty());
+    }
+
+    // Mismatch on preflight does NOT skip: proceeds to flash and verifies post-flash
+    let runner = FakeCommandRunner::new();
+    let mut serial = FakeSerialBackend::new();
+    serial.push_rx_line("AA_BUILD: v1.1.0");
+    serial.push_rx_line("AA_BUILD: v1.2.0");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = flash_command_with_backends(
+        tmp.path(),
+        &FlashOptions {
+            expect: Some("v1.2.0".to_string()),
+            skip_if_current: true,
+            lock_path: Some(tmp.path().join("skip-mismatch.lock")),
+            ..Default::default()
+        },
+        &runner,
+        &mut serial,
+        #[cfg(feature = "uart-bootloader")]
+        None,
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, CliExitCode::Ok);
+    assert_eq!(runner.recorded_calls().len(), 1);
+}
+
+#[test]
+fn cli_banner_expect_accepts_both_forms_both_prefixes_whitespace_and_dirty() {
+    let cases = [
+        ("AA_BUILD: v1.2.0", "v1.2.0", false, CliExitCode::Ok),
+        (
+            "AA_BUILD: v1.2.0",
+            "  AA_BUILD:   v1.2.0 ",
+            false,
+            CliExitCode::Ok,
+        ),
+        (
+            "STAKHAL_BUILD: v1.2.0",
+            "  v1.2.0  ",
+            false,
+            CliExitCode::Ok,
+        ),
+        (
+            "STAKHAL_BUILD: baf24479-dirty",
+            "STAKHAL_BUILD: baf24479-dirty",
+            false,
+            CliExitCode::BannerRejected,
+        ),
+        (
+            "STAKHAL_BUILD: baf24479-dirty",
+            "baf24479-dirty",
+            true,
+            CliExitCode::Ok,
+        ),
+        (
+            "AA_BUILD: v1.2.1",
+            "v1.2.0",
+            false,
+            CliExitCode::BannerRejected,
+        ),
+    ];
+
+    for (serial_line, expect_arg, allow_dirty, expected_code) in cases {
+        let mut serial = FakeSerialBackend::new();
+        serial.push_rx_line(serial_line);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = banner_command_with_backend(
+            &BannerOptions {
+                port: "/dev/serial0".to_string(),
+                expect: Some(expect_arg.to_string()),
+                timeout_ms: 400,
+                allow_dirty,
+                ..Default::default()
+            },
+            &mut serial,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(
+            code, expected_code,
+            "serial={serial_line:?} expect={expect_arg:?} allow_dirty={allow_dirty}"
+        );
+    }
+}
