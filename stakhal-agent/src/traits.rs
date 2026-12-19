@@ -943,4 +943,77 @@ mod tests {
             "ureq MUST NOT auto-follow the 302 redirect to disallowed localhost"
         );
     }
+
+    #[test]
+    fn streaming_size_limit_aborts_while_reading_without_draining_stream() {
+        use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+        use std::sync::Arc;
+
+        struct ChunkedEndlessReader {
+            pulled: Arc<AtomicU64>,
+            panic_after: u64,
+        }
+
+        impl Read for ChunkedEndlessReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(2048);
+                let total = self.pulled.fetch_add(n as u64, AtomicOrdering::SeqCst) + n as u64;
+                assert!(
+                    total <= self.panic_after,
+                    "read_bounded drained too far: {total} > {}",
+                    self.panic_after
+                );
+                buf[..n].fill(0xAB);
+                Ok(n)
+            }
+        }
+
+        struct EndlessStreamTransport {
+            pulled: Arc<AtomicU64>,
+            panic_after: u64,
+        }
+
+        impl HttpTransport for EndlessStreamTransport {
+            fn get_raw(
+                &self,
+                _url: &str,
+                _headers: &[(&str, &str)],
+                _timeout: Duration,
+            ) -> Result<RawHttpResponse, HttpError> {
+                Ok(RawHttpResponse {
+                    status: 200,
+                    etag: None,
+                    location: None,
+                    body: Box::new(ChunkedEndlessReader {
+                        pulled: self.pulled.clone(),
+                        panic_after: self.panic_after,
+                    }),
+                })
+            }
+        }
+
+        let pulled = Arc::new(AtomicU64::new(0));
+        let max_bytes = 5000u64;
+        let transport = EndlessStreamTransport {
+            pulled: pulled.clone(),
+            panic_after: max_bytes + 4096,
+        };
+        let hosts = default_hosts();
+
+        let err = http_get_checked(
+            &transport,
+            "https://github.com/endless.bin",
+            &[],
+            None,
+            &hosts,
+            Duration::from_secs(5),
+            max_bytes,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            HttpError::SizeLimitExceeded { max_bytes: 5000 }
+        ));
+        assert_eq!(pulled.load(AtomicOrdering::SeqCst), 6144);
+    }
 }
