@@ -310,15 +310,24 @@ before = ["systemctl stop nest-api"]
 after = ["systemctl start nest-api"]
 ```
 
-### Cross-Compiling `stakhal-cli` for Raspberry Pi (`aarch64`)
+### Cross-Compiling `stakhal-cli` and `stakhal-agent` for Raspberry Pi (`aarch64`)
 
 ```bash
 sudo apt install -y gcc-aarch64-linux-gnu
 rustup target add aarch64-unknown-linux-gnu
-cargo build --release -p stakhal-cli --target aarch64-unknown-linux-gnu
+cargo build --release -p stakhal-cli -p stakhal-agent --target aarch64-unknown-linux-gnu
 ```
 
-The repository `.cargo/config.toml` configures `linker = "aarch64-linux-gnu-gcc"`, and CI publishes `target/aarch64-unknown-linux-gnu/release/stakhal-cli` as a workflow artifact without GTK, glib, or libudev dependencies.
+The repository `.cargo/config.toml` configures `linker = "aarch64-linux-gnu-gcc"`, and CI publishes `target/aarch64-unknown-linux-gnu/release/stakhal-cli` and `target/aarch64-unknown-linux-gnu/release/stakhal-agent` as workflow artifacts without GTK, glib, tokio, OpenSSL, or libudev dependencies.
+
+### Headless OTA Update Agent (`stakhal-agent`)
+
+`stakhal-agent` is a headless daemon and operator CLI designed to run on Raspberry Pi 4 alongside `stakhal-cli`:
+
+- **Cryptographic & integrity verification**: Downloads only data (`manifest.json`, `manifest.json.minisig`, `firmware.bin`) over HTTPS from allowlisted GitHub hosts, verifies the `minisign` signature against the pinned public key before parsing `manifest.json`, enforces `mcu`/`preset`/`size_bytes` bounds, and verifies actual firmware size and SHA-256.
+- **Conservative hardware policy**: Defaults to `manual` staging (`apply`), refuses downgrades (`allow_downgrade = false`) and dev/dirty/unknown firmware (`replace_dev_builds = false`) unless explicitly enabled, checks `[gate].command` before flashing, delegates all flashing/locking/banner verification to `stakhal-cli`, and rolls back to the recorded `last-good` image on failure (exiting with code `70` on terminal rollback failure so systemd does not restart-loop).
+- **Commands**: `run`, `check`, `apply [--tag T]`, `adopt --artifact F --tag vX.Y.Z [--manifest M --signature S]`, `status [--json]`, `clear-failed <tag>`, `verify-release <dir>`.
+- **Deployment**: See [deploy/INSTALL.md](deploy/INSTALL.md), [deploy/config.example.toml](deploy/config.example.toml), [deploy/project/stakhal.toml](deploy/project/stakhal.toml), and [deploy/stakhal-agent.service](deploy/stakhal-agent.service).
 
 ---
 
@@ -345,6 +354,10 @@ StakHAL/
 │
 ├── stakhal-cli/          # Headless CLI binary (`detect`, `plan`, `build`, `flash`, `banner`)
 │   └── tests/            # Command-layer tests and golden --dry-run fixtures
+│
+├── stakhal-agent/        # Headless OTA agent daemon & CLI (`run`, `check`, `apply`, `adopt`, `verify-release`)
+│   ├── tests/            # CLI tests and signed v0.1.0 release fixture
+│   └── deploy/           # See repository deploy/ directory for systemd unit and example configs
 │
 ├── stakhal-ui/           # Native GTK4 / Libadwaita desktop application
 │   └── src/
