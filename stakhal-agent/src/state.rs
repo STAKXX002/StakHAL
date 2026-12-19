@@ -121,6 +121,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
     write_atomic_with_hook(path, bytes, |_| Ok(()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncTarget {
+    File,
+    Dir,
+}
+
 /// Atomically persist `bytes` to `path` using temp write + fsync + rename + parent directory fsync.
 pub fn write_atomic_with_hook<F>(
     path: &Path,
@@ -130,7 +136,24 @@ pub fn write_atomic_with_hook<F>(
 where
     F: FnOnce(&Path) -> Result<(), StateError>,
 {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    write_atomic_with_sync_observer(path, bytes, before_rename, &mut |_target, _p, file| {
+        file.sync_all()
+    })
+}
+
+pub fn write_atomic_with_sync_observer<F>(
+    path: &Path,
+    bytes: &[u8],
+    before_rename: F,
+    sync_fn: &mut dyn FnMut(SyncTarget, &Path, &File) -> std::io::Result<()>,
+) -> Result<(), StateError>
+where
+    F: FnOnce(&Path) -> Result<(), StateError>,
+{
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|source| StateError::Io {
         path: parent.display().to_string(),
         source,
@@ -147,7 +170,7 @@ where
             path: tmp.display().to_string(),
             source,
         })?;
-        file.sync_all().map_err(|source| StateError::Io {
+        sync_fn(SyncTarget::File, &tmp, &file).map_err(|source| StateError::Io {
             path: tmp.display().to_string(),
             source,
         })?;
@@ -160,8 +183,16 @@ where
         source,
     })?;
 
-    if let Ok(dir_handle) = File::open(parent) {
-        let _ = dir_handle.sync_all();
+    #[cfg(unix)]
+    {
+        let dir_handle = File::open(parent).map_err(|source| StateError::Io {
+            path: parent.display().to_string(),
+            source,
+        })?;
+        sync_fn(SyncTarget::Dir, parent, &dir_handle).map_err(|source| StateError::Io {
+            path: parent.display().to_string(),
+            source,
+        })?;
     }
 
     Ok(())
@@ -299,5 +330,43 @@ mod tests {
         assert!(tmp.path().join("staging/v0.2.0/firmware.bin").is_file());
         assert!(!tmp.path().join("last-good/v0.0.9").exists());
         assert!(tmp.path().join("last-good/v0.1.0/firmware.bin").is_file());
+    }
+
+    #[test]
+    fn write_atomic_fsyncs_temp_file_and_parent_directory_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join(STATE_FILENAME);
+        let initial = AgentState {
+            installed_tag: Some("v0.1.0".to_string()),
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec_pretty(&initial).unwrap();
+
+        let mut events: Vec<(SyncTarget, PathBuf)> = Vec::new();
+        let mut saw_target_before_rename = true;
+        write_atomic_with_sync_observer(
+            &target,
+            &bytes,
+            |_tmp_path| {
+                saw_target_before_rename = target.exists();
+                Ok(())
+            },
+            &mut |sync_target, path, file| {
+                events.push((sync_target, path.to_path_buf()));
+                if sync_target == SyncTarget::Dir {
+                    assert!(target.exists(), "dir fsync must happen AFTER rename");
+                }
+                file.sync_all()
+            },
+        )
+        .unwrap();
+
+        assert!(!saw_target_before_rename);
+        assert!(target.is_file());
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].0, SyncTarget::File);
+        assert_ne!(events[0].1, target);
+        assert_eq!(events[1].0, SyncTarget::Dir);
+        assert_eq!(events[1].1, tmp.path());
     }
 }
