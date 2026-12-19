@@ -1,6 +1,7 @@
 //! Headless OTA firmware update agent for STM32 targets managed by `stakhal-cli`.
 
 pub mod config;
+pub mod traits;
 
 pub fn agent_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
