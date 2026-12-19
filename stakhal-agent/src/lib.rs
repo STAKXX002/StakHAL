@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod decision;
+pub mod install;
 pub mod release;
 pub mod state;
 pub mod traits;
