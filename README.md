@@ -289,6 +289,7 @@ stakhal-cli banner --port /dev/serial0 [--baud 115200] [--expect "v0.6.0" | "AA_
 - Only one flasher may run at a time via exclusive flock (default `/run/lock/stakhal-flash.lock`).
 - SWD flash commands retry up to 3 attempts on failure (`openocd-gpio` uses bit-banged `linuxgpiod` SWD — verified to parse/load on Pi OpenOCD 0.12, **not yet verified against a real target**).
 - Exit codes: `0` ok (`verified: <value> (<kind>)`), `2` banner mismatch or rejected banner (`flash completed, but the board reports <value> (<kind>) instead of the expected <value>`), `3` flash failed, `4` refused by safety policy (disallowed command, lock held, or firmware unresponsive), `5` invalid plan or manifest, `1` other error.
+- `stakhal-cli banner --port DEV --json` emits a `{"event":"banner","port":...,"baud":...,"banner":...,"value":...,"kind":...,"kind_label":"Release"|"Dev"|"Dirty"|"Unknown","matched_expect":...}` JSON line whenever a banner line was read (exit `0` for `Release`/`Dev`, or exit `2` followed by an `"error"` JSON event for `Dirty`/`Unknown`/mismatch), whereas an unresponsive board emits only `{"event":"error","exit_code":4,...}` with no `"banner"` event.
 
 ### `stakhal.toml` Programmer, Timeout & Hooks
 

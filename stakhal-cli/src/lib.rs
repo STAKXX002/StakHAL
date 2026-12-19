@@ -1072,7 +1072,9 @@ struct BannerJsonEvent {
     port: String,
     baud: u32,
     banner: String,
+    value: String,
     kind: BannerKind,
+    kind_label: &'static str,
     matched_expect: Option<bool>,
 }
 
@@ -1205,6 +1207,8 @@ pub fn banner_command_with_backend(
     );
 
     let kind_for_report = classify_banner_with_prefixes(&banner, &prefixes);
+    let value_for_report = extract_banner_value(&banner, &prefixes).to_string();
+    let kind_label = banner_kind_label(&kind_for_report);
     let matched_expect = opts
         .expect
         .as_deref()
@@ -1218,7 +1222,9 @@ pub fn banner_command_with_backend(
                 port: opts.port.clone(),
                 baud: opts.baud,
                 banner: banner.clone(),
+                value: value_for_report,
                 kind: kind_for_report.clone(),
+                kind_label,
                 matched_expect,
             },
         );
