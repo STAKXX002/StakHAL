@@ -215,3 +215,24 @@ exit 3
         .unwrap();
     assert_eq!(run_out.status.code(), Some(70));
 }
+
+#[test]
+fn cli_refuses_unparsable_public_key_on_startup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let corrupt_pub = tmp.path().join("corrupt.pub");
+    fs::write(&corrupt_pub, "not a valid minisign key\n").unwrap();
+    let cfg_path = write_test_config(tmp.path(), &corrupt_pub);
+
+    for subcmd in ["run", "check"] {
+        let out = Command::new(bin())
+            .args(["--config", cfg_path.to_str().unwrap(), subcmd])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "subcommand {subcmd}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("failed to parse minisign public key"),
+            "unexpected stderr for {subcmd}: {stderr}"
+        );
+    }
+}
