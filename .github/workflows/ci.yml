@@ -35,6 +35,9 @@ jobs:
       - name: Run stakhal-toolchain and stakhal-cli tests
         run: cargo test -p stakhal-toolchain -p stakhal-cli && cargo test -p stakhal-toolchain -p stakhal-cli --all-features
 
+      - name: Run stakhal-agent tests
+        run: cargo test -p stakhal-agent
+
       - name: Run stakhal-ui tests
         run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test -p stakhal-ui --no-fail-fast -- --test-threads=1 --nocapture
         env:
@@ -50,7 +53,7 @@ jobs:
           if-no-files-found: ignore
 
   cross-aarch64:
-    name: Cross-compile stakhal-cli (aarch64)
+    name: Cross-compile stakhal-cli and stakhal-agent (aarch64)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -68,15 +71,18 @@ jobs:
           toolchain: 1.97.1
           targets: aarch64-unknown-linux-gnu
 
-      - name: Verify stakhal-cli has no GTK, glib, or libudev dependencies
+      - name: Verify stakhal-cli and stakhal-agent have no forbidden dependencies
         run: |
           ! cargo tree -p stakhal-cli | grep -iE 'gtk|glib|adwaita|udev'
+          ! cargo tree -p stakhal-agent | grep -iE 'gtk|glib|adwaita|udev|tokio|openssl'
 
-      - name: Build stakhal-cli for aarch64-unknown-linux-gnu
-        run: cargo build --release -p stakhal-cli --target aarch64-unknown-linux-gnu
+      - name: Build stakhal-cli and stakhal-agent for aarch64-unknown-linux-gnu
+        run: cargo build --release -p stakhal-cli -p stakhal-agent --target aarch64-unknown-linux-gnu
 
-      - name: Upload aarch64 CLI binary
+      - name: Upload aarch64 binaries
         uses: actions/upload-artifact@v7
         with:
-          name: stakhal-cli-aarch64-unknown-linux-gnu
-          path: target/aarch64-unknown-linux-gnu/release/stakhal-cli
+          name: stakhal-aarch64-unknown-linux-gnu
+          path: |
+            target/aarch64-unknown-linux-gnu/release/stakhal-cli
+            target/aarch64-unknown-linux-gnu/release/stakhal-agent
