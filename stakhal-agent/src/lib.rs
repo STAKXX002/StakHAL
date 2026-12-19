@@ -3,6 +3,7 @@
 pub mod config;
 pub mod release;
 pub mod traits;
+pub mod verify;
 
 pub fn agent_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
