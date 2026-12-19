@@ -93,3 +93,12 @@ fn cli_refuses_placeholder_public_key_and_reports_status_json() {
     let parsed: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
     assert_eq!(parsed["phase"], "idle");
 }
+
+#[test]
+fn example_deploy_config_parses_and_validates() {
+    let cfg =
+        stakhal_agent::config::AgentConfig::from_file(Path::new("../deploy/config.example.toml"))
+            .unwrap();
+    assert_eq!(cfg.policy.mode, stakhal_agent::config::PolicyMode::Manual);
+    assert!(cfg.policy.require_last_good);
+}

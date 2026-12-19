@@ -1,0 +1,14 @@
+# Minimal project manifest placed at /etc/stakhal-agent/project/stakhal.toml
+# on the Raspberry Pi so stakhal-cli can flash verified release binaries without
+# a full source checkout or .ioc file.
+
+adapter = "stm32-cube"
+
+[flash]
+method = "swd"
+programmer = "st-flash"
+timeout_s = 60
+
+[serial]
+port = "/dev/serial0"
+baud = 115200

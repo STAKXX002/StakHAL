@@ -1,0 +1,29 @@
+[Unit]
+Description=StakHAL Headless STM32 OTA Firmware Update Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Default service user on Raspberry Pi (must belong to `dialout` and `gpio` groups).
+# Override via `systemctl edit stakhal-agent.service` if deploying under another account.
+User=nest
+Group=nest
+ExecStart=/usr/local/bin/stakhal-agent --config /etc/stakhal-agent/config.toml run
+Restart=on-failure
+RestartSec=10s
+# Exit status 70 means terminal rollback failure; prevent systemd from restart-looping.
+RestartPreventExitStatus=70
+
+# Optional environment file for STAKHAL_AGENT_GITHUB_TOKEN (chmod 0600, owned by root:nest).
+EnvironmentFile=-/etc/stakhal-agent/env
+
+# Hardening (do NOT set PrivateDevices=yes; access to /dev/serial0 and USB ST-Link is required).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/stakhal-agent /run/lock
+
+[Install]
+WantedBy=multi-user.target

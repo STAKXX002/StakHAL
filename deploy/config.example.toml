@@ -1,0 +1,39 @@
+# Example configuration for stakhal-agent (/etc/stakhal-agent/config.toml)
+# Optional GitHub API token (to avoid rate limits) is read ONLY from env var:
+#   STAKHAL_AGENT_GITHUB_TOKEN
+
+[source]
+repo = "STAKXX002/AA_NS_STM32"
+poll_interval_s = 600
+allow_prerelease = false
+allowed_hosts = [
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+]
+request_timeout_s = 30
+
+[trust]
+public_key_file = "/etc/stakhal-agent/minisign.pub"
+mcu = "STM32F446RET6"
+preset = "Release"
+max_firmware_bytes = 524288
+
+[paths]
+state_dir = "/var/lib/stakhal-agent"
+cli = "/usr/local/bin/stakhal-cli"
+project_dir = "/etc/stakhal-agent/project"
+
+[policy]
+# "manual" stages verified candidates until `stakhal-agent apply`;
+# "auto" installs immediately when gate allows.
+mode = "manual"
+allow_downgrade = false
+replace_dev_builds = false
+require_last_good = true
+max_blocked_retries = 5
+
+[gate]
+# Optional argv executed without a shell before flashing; exit code 0 means safe to update now.
+command = []
