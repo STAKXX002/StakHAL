@@ -1,6 +1,7 @@
 //! Headless OTA firmware update agent for STM32 targets managed by `stakhal-cli`.
 
 pub mod config;
+pub mod decision;
 pub mod release;
 pub mod state;
 pub mod traits;
