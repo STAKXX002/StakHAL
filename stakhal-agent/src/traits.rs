@@ -54,20 +54,22 @@ pub trait HttpTransport {
 /// validates every redirect hop against `allowed_hosts` and `https://`.
 pub struct UreqHttpTransport;
 
-impl HttpTransport for UreqHttpTransport {
-    fn get_raw(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
+impl UreqHttpTransport {
+    fn base_config_builder(
         timeout: Duration,
-    ) -> Result<RawHttpResponse, HttpError> {
-        let cfg = ureq::Agent::config_builder()
+    ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+        ureq::Agent::config_builder()
             .https_only(true)
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(timeout))
-            .build();
-        let agent: ureq::Agent = cfg.into();
+    }
+
+    fn call_agent(
+        agent: &ureq::Agent,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<RawHttpResponse, HttpError> {
         let mut req = agent.get(url).header("User-Agent", USER_AGENT);
         for (k, v) in headers {
             req = req.header(*k, *v);
@@ -93,6 +95,18 @@ impl HttpTransport for UreqHttpTransport {
             location,
             body: Box::new(reader),
         })
+    }
+}
+
+impl HttpTransport for UreqHttpTransport {
+    fn get_raw(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<RawHttpResponse, HttpError> {
+        let agent: ureq::Agent = Self::base_config_builder(timeout).build().into();
+        Self::call_agent(&agent, url, headers)
     }
 }
 
@@ -772,5 +786,161 @@ mod tests {
 
     fn fs_create_dir_all_for_test(p: &Path) {
         std::fs::create_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn ureq_transport_never_follows_redirect_outside_allowlist() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use std::sync::Arc;
+
+        struct UreqTestRootsTransport(ureq::tls::Certificate<'static>);
+        impl HttpTransport for UreqTestRootsTransport {
+            fn get_raw(
+                &self,
+                url: &str,
+                headers: &[(&str, &str)],
+                timeout: Duration,
+            ) -> Result<RawHttpResponse, HttpError> {
+                let tls = ureq::tls::TlsConfig::builder()
+                    .root_certs(ureq::tls::RootCerts::new_with_certs(&[self.0.to_owned()]))
+                    .build();
+                let agent: ureq::Agent = UreqHttpTransport::base_config_builder(timeout)
+                    .tls_config(tls)
+                    .build()
+                    .into();
+                UreqHttpTransport::call_agent(&agent, url, headers)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cert_path = tmp.path().join("cert.pem");
+        let key_path = tmp.path().join("key.pem");
+        let gen_status = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                key_path.to_str().unwrap(),
+                "-out",
+                cert_path.to_str().unwrap(),
+                "-days",
+                "1",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "basicConstraints=CA:FALSE",
+                "-addext",
+                "keyUsage=digitalSignature,keyEncipherment",
+                "-addext",
+                "extendedKeyUsage=serverAuth",
+                "-addext",
+                "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            ])
+            .output()
+            .expect("openssl required for loopback TLS redirect test");
+        assert!(gen_status.status.success());
+
+        let cert_pem = std::fs::read(&cert_path).unwrap();
+        let key_pem = std::fs::read(&key_path).unwrap();
+        let ureq_cert = ureq::tls::Certificate::from_pem(&cert_pem)
+            .unwrap()
+            .to_owned();
+        let ureq_key = ureq::tls::PrivateKey::from_pem(&key_pem).unwrap();
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server_cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![rustls::pki_types::CertificateDer::from(
+                        ureq_cert.der().to_vec(),
+                    )],
+                    rustls::pki_types::PrivateKeyDer::Pkcs8(
+                        rustls::pki_types::PrivatePkcs8KeyDer::from(ureq_key.der().to_vec()),
+                    ),
+                )
+                .unwrap(),
+        );
+
+        let evil_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let evil_port = evil_listener.local_addr().unwrap().port();
+        let evil_hits = Arc::new(AtomicUsize::new(0));
+        let evil_hits_bg = evil_hits.clone();
+        let evil_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let evil_stop_bg = evil_stop.clone();
+        evil_listener.set_nonblocking(true).unwrap();
+        let evil_handle = std::thread::spawn(move || {
+            while !evil_stop_bg.load(AtomicOrdering::SeqCst) {
+                match evil_listener.accept() {
+                    Ok((_s, _)) => {
+                        evil_hits_bg.fetch_add(1, AtomicOrdering::SeqCst);
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let good_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let good_port = good_listener.local_addr().unwrap().port();
+        let good_hits = Arc::new(AtomicUsize::new(0));
+        let good_hits_bg = good_hits.clone();
+        let server_cfg_bg = server_cfg.clone();
+        let good_handle = std::thread::spawn(move || {
+            let (mut tcp, _) = good_listener.accept().unwrap();
+            good_hits_bg.fetch_add(1, AtomicOrdering::SeqCst);
+            let mut conn = rustls::ServerConnection::new(server_cfg_bg).unwrap();
+            let mut tls_stream = rustls::Stream::new(&mut conn, &mut tcp);
+            let mut req_buf = [0u8; 1024];
+            let _ = tls_stream.read(&mut req_buf);
+            let reply = format!(
+                "HTTP/1.1 302 Found\r\nLocation: https://localhost:{evil_port}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = tls_stream.write_all(reply.as_bytes());
+            let _ = tls_stream.flush();
+        });
+
+        let transport = UreqTestRootsTransport(ureq_cert);
+        let allowed = vec!["127.0.0.1".to_string()];
+        let err = http_get_checked(
+            &transport,
+            &format!("https://127.0.0.1:{good_port}/release"),
+            &[],
+            Some("secret-token"),
+            &allowed,
+            Duration::from_secs(5),
+            4096,
+        )
+        .unwrap_err();
+
+        evil_stop.store(true, AtomicOrdering::SeqCst);
+        let _ = good_handle.join();
+        let _ = evil_handle.join();
+
+        assert!(
+            matches!(err, HttpError::DisallowedUrl { ref url, .. } if url.contains("localhost")),
+            "expected DisallowedUrl referencing localhost, got {err:?}"
+        );
+        assert_eq!(
+            good_hits.load(AtomicOrdering::SeqCst),
+            1,
+            "initial allowed HTTPS server must be reached via real ureq"
+        );
+        assert_eq!(
+            evil_hits.load(AtomicOrdering::SeqCst),
+            0,
+            "ureq MUST NOT auto-follow the 302 redirect to disallowed localhost"
+        );
     }
 }

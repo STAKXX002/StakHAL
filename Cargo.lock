@@ -1363,6 +1363,7 @@ dependencies = [
  "clap",
  "minisign",
  "minisign-verify",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
