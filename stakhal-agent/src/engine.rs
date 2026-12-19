@@ -1,0 +1,1287 @@
+use crate::config::{AgentConfig, PolicyMode, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES};
+use crate::decision::{decide_update, query_board_banner, BoardBannerStatus, UpdateDecision};
+use crate::install::{install_staged_release, InstallError, InstallOutcome};
+use crate::release::{
+    poll_latest_release, PollReleasesOutcome, ASSET_FIRMWARE, ASSET_MANIFEST, ASSET_SIGNATURE,
+};
+use crate::state::{
+    cleanup_old_images, load_state, save_state_and_status, stage_release_files,
+    store_last_good_image, AgentPhase, AgentStatus, AttemptRecord,
+};
+use crate::traits::{validate_release_tag, CliRunner, Clock, HttpTransport};
+use crate::verify::{
+    download_and_verify_release, sha256_hex, verify_release_bytes, verify_release_dir, VerifyError,
+};
+use semver::Version;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum AgentExitCode {
+    Ok = 0,
+    Error = 1,
+    VerificationFailed = 2,
+    RolledBack = 3,
+    TerminalFailed = 70,
+}
+
+impl AgentExitCode {
+    pub fn as_i32(self) -> i32 {
+        self as i32
+    }
+}
+
+pub fn compute_backoff_duration(
+    poll_interval_s: u64,
+    consecutive_errors: u32,
+    monotonic_ms: u64,
+) -> Duration {
+    let cap_s = poll_interval_s.max(1);
+    let base_s = 5u64.min(cap_s).max(1);
+    let shift = consecutive_errors.saturating_sub(1).min(10);
+    let raw_s = base_s.saturating_mul(1u64 << shift).min(cap_s);
+    let raw_ms = raw_s.saturating_mul(1000);
+    let jitter_range = (raw_ms / 5).max(1);
+    let mixed = monotonic_ms
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let offset = (mixed % (jitter_range * 2)) as i64 - (jitter_range as i64);
+    let final_ms = (raw_ms as i64 + offset).clamp(1000, cap_s.saturating_mul(1000) as i64) as u64;
+    Duration::from_millis(final_ms)
+}
+
+pub fn cmd_verify_release(
+    dir: &Path,
+    config: &AgentConfig,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> AgentExitCode {
+    let pk = match config.load_public_key() {
+        Ok(k) => k,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+    match verify_release_dir(dir, &pk, &config.trust) {
+        Ok(v) => {
+            let _ = writeln!(
+                out,
+                "PASS: {} ({} bytes, sha256={})",
+                v.manifest.tag, v.manifest.size_bytes, v.computed_sha256
+            );
+            AgentExitCode::Ok
+        }
+        Err(e) => {
+            let _ = writeln!(err, "FAIL: {e}");
+            AgentExitCode::VerificationFailed
+        }
+    }
+}
+
+pub fn cmd_status(
+    config: &AgentConfig,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> AgentExitCode {
+    let state = match load_state(&config.paths.state_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+    let status: AgentStatus = (&state).into();
+    if json {
+        match serde_json::to_string_pretty(&status) {
+            Ok(text) => {
+                let _ = writeln!(out, "{text}");
+            }
+            Err(e) => {
+                let _ = writeln!(err, "error serializing status: {e}");
+                return AgentExitCode::Error;
+            }
+        }
+    } else {
+        let _ = writeln!(out, "Phase: {:?}", status.phase);
+        let _ = writeln!(
+            out,
+            "Installed: {}",
+            status.installed_tag.as_deref().unwrap_or("<none>")
+        );
+        let _ = writeln!(
+            out,
+            "Staged: {}",
+            status.staged_tag.as_deref().unwrap_or("<none>")
+        );
+        let _ = writeln!(
+            out,
+            "Last good: {}",
+            status
+                .last_good
+                .as_ref()
+                .map(|l| l.tag.as_str())
+                .unwrap_or("<none>")
+        );
+        let _ = writeln!(out, "Blocked count: {}", status.blocked_count);
+        if !status.failed_tags.is_empty() {
+            let _ = writeln!(out, "Failed tags: {}", status.failed_tags.join(", "));
+        }
+    }
+    AgentExitCode::Ok
+}
+
+pub fn cmd_clear_failed(
+    config: &AgentConfig,
+    tag: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> AgentExitCode {
+    if let Err(e) = validate_release_tag(tag) {
+        let _ = writeln!(err, "error: {e}");
+        return AgentExitCode::Error;
+    }
+    let mut state = match load_state(&config.paths.state_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+    let before = state.failed_tags.len();
+    state.failed_tags.retain(|t| t != tag);
+    let removed = before != state.failed_tags.len();
+
+    state.blocked_count = 0;
+    if matches!(state.phase, AgentPhase::Blocked | AgentPhase::RolledBack) {
+        state.phase = AgentPhase::Idle;
+    }
+
+    if let Err(e) = save_state_and_status(&config.paths.state_dir, &state) {
+        let _ = writeln!(err, "error: {e}");
+        return AgentExitCode::Error;
+    }
+    if removed {
+        let _ = writeln!(out, "cleared '{tag}' from failed list");
+    } else {
+        let _ = writeln!(out, "'{tag}' was not in failed list (cleared counters)");
+    }
+    AgentExitCode::Ok
+}
+
+fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "'{}' exceeds limit of {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    let mut f = File::open(path).map_err(|e| format!("cannot open '{}': {e}", path.display()))?;
+    let mut buf = Vec::new();
+    (&mut f)
+        .take(max_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading '{}': {e}", path.display()))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "'{}' exceeds limit of {max_bytes} bytes",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+pub struct AdoptRequest<'a> {
+    pub artifact: &'a Path,
+    pub tag: &'a str,
+    pub manifest: Option<&'a Path>,
+    pub signature: Option<&'a Path>,
+}
+
+pub fn cmd_adopt(
+    runner: &dyn CliRunner,
+    config: &AgentConfig,
+    req: &AdoptRequest<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> AgentExitCode {
+    let artifact = req.artifact;
+    let tag = req.tag;
+    let manifest = req.manifest;
+    let signature = req.signature;
+    if let Err(e) = validate_release_tag(tag) {
+        let _ = writeln!(err, "error: {e}");
+        return AgentExitCode::Error;
+    }
+    if manifest.is_some() ^ signature.is_some() {
+        let _ = writeln!(
+            err,
+            "error: --manifest and --signature must be provided together"
+        );
+        return AgentExitCode::Error;
+    }
+
+    let fw_bytes = match read_bounded_file(artifact, config.trust.max_firmware_bytes) {
+        Ok(b) => b,
+        Err(msg) => {
+            let _ = writeln!(err, "error: {msg}");
+            return AgentExitCode::Error;
+        }
+    };
+    let computed_sha = sha256_hex(&fw_bytes);
+
+    if let (Some(man_path), Some(sig_path)) = (manifest, signature) {
+        let pk = match config.load_public_key() {
+            Ok(k) => k,
+            Err(e) => {
+                let _ = writeln!(err, "error: {e}");
+                return AgentExitCode::Error;
+            }
+        };
+        let man_bytes = match read_bounded_file(man_path, MAX_MANIFEST_BYTES) {
+            Ok(b) => b,
+            Err(msg) => {
+                let _ = writeln!(err, "error: {msg}");
+                return AgentExitCode::VerificationFailed;
+            }
+        };
+        let sig_bytes = match read_bounded_file(sig_path, MAX_SIGNATURE_BYTES) {
+            Ok(b) => b,
+            Err(msg) => {
+                let _ = writeln!(err, "error: {msg}");
+                return AgentExitCode::VerificationFailed;
+            }
+        };
+        if let Err(e) = verify_release_bytes(
+            &pk,
+            Some(tag),
+            &config.trust,
+            man_bytes,
+            sig_bytes,
+            fw_bytes.clone(),
+        ) {
+            let _ = writeln!(err, "verification failed: {e}");
+            return AgentExitCode::VerificationFailed;
+        }
+    }
+
+    let board = match query_board_banner(runner, config) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+    match board {
+        BoardBannerStatus::Release {
+            tag: ref board_tag, ..
+        } if board_tag == tag => {}
+        other => {
+            let _ = writeln!(
+                err,
+                "error: board does not confirm adopted release '{tag}' (got {other:?})"
+            );
+            return AgentExitCode::VerificationFailed;
+        }
+    }
+
+    let mut state = match load_state(&config.paths.state_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+
+    let lg = match store_last_good_image(&config.paths.state_dir, tag, &fw_bytes, &computed_sha) {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+    state.last_good = Some(lg);
+    state.installed_tag = Some(tag.to_string());
+    state.blocked_count = 0;
+    state.phase = AgentPhase::Idle;
+    state.failed_tags.retain(|t| t != tag);
+    cleanup_old_images(&config.paths.state_dir, &state);
+    if let Err(e) = save_state_and_status(&config.paths.state_dir, &state) {
+        let _ = writeln!(err, "error: {e}");
+        return AgentExitCode::Error;
+    }
+
+    let _ = writeln!(out, "adopted: {tag} (sha256={computed_sha})");
+    AgentExitCode::Ok
+}
+
+pub fn cmd_check(
+    transport: &dyn HttpTransport,
+    runner: &dyn CliRunner,
+    config: &AgentConfig,
+    github_token: Option<&str>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> AgentExitCode {
+    let pk = match config.load_public_key() {
+        Ok(k) => k,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+    let mut state = match load_state(&config.paths.state_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+
+    let poll = match poll_latest_release(
+        transport,
+        &config.source,
+        state.etag.as_deref(),
+        github_token,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = writeln!(err, "error polling releases: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+
+    let selected = match poll {
+        PollReleasesOutcome::NotModified { .. } => {
+            let _ = writeln!(out, "no changes (304 Not Modified)");
+            return AgentExitCode::Ok;
+        }
+        PollReleasesOutcome::Selected { release, etag } => {
+            if etag != state.etag {
+                state.etag = etag;
+                if let Err(e) = save_state_and_status(&config.paths.state_dir, &state) {
+                    let _ = writeln!(err, "error persisting etag cache: {e}");
+                    return AgentExitCode::Error;
+                }
+            }
+            match release {
+                Some(r) => r,
+                None => {
+                    let _ = writeln!(out, "no eligible releases found");
+                    return AgentExitCode::Ok;
+                }
+            }
+        }
+    };
+
+    let verified = match download_and_verify_release(
+        transport,
+        &config.source,
+        &config.trust,
+        &pk,
+        &selected,
+        github_token,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = writeln!(err, "verification failed for {}: {e}", selected.tag);
+            return AgentExitCode::VerificationFailed;
+        }
+    };
+
+    let board = match query_board_banner(runner, config) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(err, "error querying board banner: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+
+    let decision = decide_update(
+        &verified.manifest.tag,
+        &selected.version,
+        &board,
+        &config.policy,
+        &state,
+    );
+
+    match &decision {
+        UpdateDecision::ProceedToUpdate => match config.policy.mode {
+            PolicyMode::Manual => {
+                let _ = writeln!(
+                    out,
+                    "would stage {} (manual mode; run `apply` after review)",
+                    verified.manifest.tag
+                );
+            }
+            PolicyMode::Auto => {
+                let _ = writeln!(out, "would install {} (auto mode)", verified.manifest.tag);
+            }
+        },
+        other => {
+            let _ = writeln!(out, "candidate {}: {:?}", verified.manifest.tag, other);
+        }
+    }
+
+    AgentExitCode::Ok
+}
+
+pub fn cmd_apply(
+    runner: &dyn CliRunner,
+    clock: &dyn Clock,
+    config: &AgentConfig,
+    tag_filter: Option<&str>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> AgentExitCode {
+    let pk = match config.load_public_key() {
+        Ok(k) => k,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+    let mut state = match load_state(&config.paths.state_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+
+    if state.phase == AgentPhase::Failed {
+        let _ = writeln!(
+            err,
+            "error: agent is in terminal failed state; manual recovery required"
+        );
+        return AgentExitCode::TerminalFailed;
+    }
+
+    let Some(staged) = state.staged.clone() else {
+        let _ = writeln!(err, "error: no staged release found");
+        return AgentExitCode::Error;
+    };
+
+    if let Some(req_tag) = tag_filter {
+        if let Err(e) = validate_release_tag(req_tag) {
+            let _ = writeln!(err, "error: {e}");
+            return AgentExitCode::Error;
+        }
+        if staged.tag != req_tag {
+            let _ = writeln!(
+                err,
+                "error: requested tag '{req_tag}' does not match staged tag '{}'",
+                staged.tag
+            );
+            return AgentExitCode::Error;
+        }
+    }
+
+    let staged_dir = staged
+        .firmware_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let verified = match verify_release_dir(staged_dir, &pk, &config.trust) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = writeln!(err, "staged release verification failed: {e}");
+            return AgentExitCode::VerificationFailed;
+        }
+    };
+
+    let cand_ver = match Version::parse(&verified.manifest.tag[1..]) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = writeln!(err, "error parsing staged semver: {e}");
+            return AgentExitCode::VerificationFailed;
+        }
+    };
+
+    let board = match query_board_banner(runner, config) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(err, "error querying board banner: {e}");
+            return AgentExitCode::Error;
+        }
+    };
+
+    // Allow manual `apply` to proceed even if previous poll hit `Blocked`, after operator review.
+    let mut eval_state = state.clone();
+    if eval_state.phase == AgentPhase::Blocked {
+        eval_state.phase = AgentPhase::Staged;
+    }
+    let decision = decide_update(
+        &verified.manifest.tag,
+        &cand_ver,
+        &board,
+        &config.policy,
+        &eval_state,
+    );
+    match decision {
+        UpdateDecision::ProceedToUpdate => {}
+        UpdateDecision::UpToDate { ref running_tag } => {
+            let _ = writeln!(out, "board already running {running_tag}");
+            state.staged = None;
+            state.installed_tag = Some(running_tag.clone());
+            if let Ok(lg) = store_last_good_image(
+                &config.paths.state_dir,
+                &verified.manifest.tag,
+                &verified.firmware,
+                &verified.computed_sha256,
+            ) {
+                state.last_good = Some(lg);
+            }
+            state.phase = AgentPhase::Idle;
+            cleanup_old_images(&config.paths.state_dir, &state);
+            let _ = save_state_and_status(&config.paths.state_dir, &state);
+            return AgentExitCode::Ok;
+        }
+        other => {
+            let _ = writeln!(err, "refusing apply: {other:?}");
+            return AgentExitCode::Error;
+        }
+    }
+
+    match install_staged_release(runner, clock, config, &mut state, &staged) {
+        Ok(InstallOutcome::Installed { tag }) => {
+            let _ = writeln!(out, "installed: {tag}");
+            AgentExitCode::Ok
+        }
+        Ok(InstallOutcome::RolledBack {
+            failed_tag,
+            restored_tag,
+        }) => {
+            let _ = writeln!(
+                err,
+                "install of {failed_tag} failed; rolled back to {restored_tag}"
+            );
+            AgentExitCode::RolledBack
+        }
+        Ok(InstallOutcome::DeferredGate { exit_code, detail }) => {
+            let _ = writeln!(err, "deferred by gate (exit {exit_code}): {detail}");
+            AgentExitCode::Error
+        }
+        Ok(InstallOutcome::DeferredBlocked {
+            blocked_count,
+            now_blocked,
+            detail,
+        }) => {
+            let _ = writeln!(
+                err,
+                "deferred by safety policy (count={blocked_count}, blocked={now_blocked}): {detail}"
+            );
+            AgentExitCode::Error
+        }
+        Ok(InstallOutcome::DeferredUnknown { exit_code, detail }) => {
+            let _ = writeln!(err, "deferred on CLI exit {exit_code}: {detail}");
+            AgentExitCode::Error
+        }
+        Err(InstallError::TerminalRollbackFailed { message }) => {
+            let _ = writeln!(err, "{message}");
+            AgentExitCode::TerminalFailed
+        }
+        Err(e) => {
+            let _ = writeln!(err, "error: {e}");
+            AgentExitCode::Error
+        }
+    }
+}
+
+/// Run a single daemon poll/stage/install iteration cleanly.
+/// Returns `Ok(true)` if terminal failure (`exit 70`) has been entered and daemon must stop.
+pub fn daemon_tick(
+    transport: &dyn HttpTransport,
+    runner: &dyn CliRunner,
+    clock: &dyn Clock,
+    config: &AgentConfig,
+    github_token: Option<&str>,
+    net_errors: &mut u32,
+    err: &mut dyn Write,
+) -> Result<bool, Duration> {
+    let pk = match config.load_public_key() {
+        Ok(k) => k,
+        Err(e) => {
+            let _ = writeln!(err, "fatal public key error: {e}");
+            return Ok(true);
+        }
+    };
+    let mut state = match load_state(&config.paths.state_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = writeln!(err, "error loading state: {e}");
+            *net_errors = net_errors.saturating_add(1);
+            return Err(compute_backoff_duration(
+                config.source.poll_interval_s,
+                *net_errors,
+                clock.monotonic_ms(),
+            ));
+        }
+    };
+
+    if state.phase == AgentPhase::Failed {
+        let _ = writeln!(
+            err,
+            "agent is in terminal failed state; exiting with status 70"
+        );
+        return Ok(true);
+    }
+
+    if state.phase == AgentPhase::Blocked {
+        let _ = writeln!(
+            err,
+            "agent is blocked after {} attempts; waiting for operator intervention",
+            state.blocked_count
+        );
+        return Ok(false);
+    }
+
+    let poll = match poll_latest_release(
+        transport,
+        &config.source,
+        state.etag.as_deref(),
+        github_token,
+    ) {
+        Ok(p) => {
+            *net_errors = 0;
+            p
+        }
+        Err(e) => {
+            *net_errors = net_errors.saturating_add(1);
+            let wait = compute_backoff_duration(
+                config.source.poll_interval_s,
+                *net_errors,
+                clock.monotonic_ms(),
+            );
+            let _ = writeln!(
+                err,
+                "network/release poll error (attempt {}; backing off {}s): {e}",
+                *net_errors,
+                wait.as_secs()
+            );
+            return Err(wait);
+        }
+    };
+
+    let selected_opt = match poll {
+        PollReleasesOutcome::NotModified { .. } => None,
+        PollReleasesOutcome::Selected { release, etag } => {
+            if etag != state.etag {
+                state.etag = etag;
+                let _ = save_state_and_status(&config.paths.state_dir, &state);
+            }
+            release
+        }
+    };
+
+    if let Some(selected) = selected_opt {
+        let already_staged = state.staged.as_ref().is_some_and(|s| s.tag == selected.tag)
+            && !state.failed_tags.contains(&selected.tag);
+
+        if !already_staged && !state.failed_tags.contains(&selected.tag) {
+            match download_and_verify_release(
+                transport,
+                &config.source,
+                &config.trust,
+                &pk,
+                &selected,
+                github_token,
+            ) {
+                Ok(verified) => {
+                    let board = match query_board_banner(runner, config) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            let _ = writeln!(err, "error querying board banner: {e}");
+                            return Ok(false);
+                        }
+                    };
+                    let decision = decide_update(
+                        &verified.manifest.tag,
+                        &selected.version,
+                        &board,
+                        &config.policy,
+                        &state,
+                    );
+                    match decision {
+                        UpdateDecision::ProceedToUpdate => {
+                            match stage_release_files(
+                                &config.paths.state_dir,
+                                &verified.manifest.tag,
+                                &verified.manifest_raw,
+                                &verified.signature_raw,
+                                &verified.firmware,
+                                &verified.computed_sha256,
+                            ) {
+                                Ok(staged) => {
+                                    state.staged = Some(staged);
+                                    state.phase = AgentPhase::Staged;
+                                    cleanup_old_images(&config.paths.state_dir, &state);
+                                    let _ = save_state_and_status(&config.paths.state_dir, &state);
+                                }
+                                Err(e) => {
+                                    let _ = writeln!(err, "failed staging release: {e}");
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        UpdateDecision::DeferUnresponsive { reason }
+                        | UpdateDecision::DeferCliError { reason } => {
+                            state.blocked_count = state.blocked_count.saturating_add(1);
+                            if state.blocked_count >= config.policy.max_blocked_retries {
+                                state.phase = AgentPhase::Blocked;
+                            }
+                            state.last_attempt = Some(AttemptRecord {
+                                tag: verified.manifest.tag,
+                                outcome: format!("deferred_banner: {reason}"),
+                                cli_exit_code: None,
+                                time: clock.info_timestamp(),
+                            });
+                            let _ = save_state_and_status(&config.paths.state_dir, &state);
+                            return Ok(false);
+                        }
+                        other => {
+                            let _ = writeln!(
+                                err,
+                                "release {} not applied: {other:?}",
+                                verified.manifest.tag
+                            );
+                        }
+                    }
+                }
+                Err(VerifyError::Http(e)) => {
+                    *net_errors = net_errors.saturating_add(1);
+                    let wait = compute_backoff_duration(
+                        config.source.poll_interval_s,
+                        *net_errors,
+                        clock.monotonic_ms(),
+                    );
+                    let _ = writeln!(err, "HTTP download error for {}: {e}", selected.tag);
+                    return Err(wait);
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "rejected release {}: {e}", selected.tag);
+                }
+            }
+        }
+    }
+
+    if config.policy.mode == PolicyMode::Auto {
+        if let Some(staged) = state.staged.clone() {
+            match install_staged_release(runner, clock, config, &mut state, &staged) {
+                Ok(InstallOutcome::RolledBack {
+                    failed_tag,
+                    restored_tag,
+                }) => {
+                    let _ = writeln!(
+                        err,
+                        "install of {failed_tag} failed; rolled back to {restored_tag}"
+                    );
+                }
+                Ok(other) => {
+                    let _ = writeln!(err, "auto install result: {other:?}");
+                }
+                Err(InstallError::TerminalRollbackFailed { message }) => {
+                    let _ = writeln!(err, "{message}");
+                    return Ok(true);
+                }
+                Err(e) => {
+                    let _ = writeln!(err, "auto install error: {e}");
+                }
+            }
+        }
+    }
+
+    let _ = (ASSET_MANIFEST, ASSET_SIGNATURE, ASSET_FIRMWARE);
+    Ok(false)
+}
+
+pub struct DaemonOptions<'a> {
+    pub github_token: Option<&'a str>,
+    pub stop: &'a AtomicBool,
+    pub max_ticks: Option<usize>,
+}
+
+pub fn run_daemon(
+    transport: &dyn HttpTransport,
+    runner: &dyn CliRunner,
+    clock: &dyn Clock,
+    config: &AgentConfig,
+    opts: &DaemonOptions<'_>,
+    err: &mut dyn Write,
+) -> AgentExitCode {
+    if let Err(e) = config.load_public_key() {
+        let _ = writeln!(err, "refusing to start: {e}");
+        return AgentExitCode::Error;
+    }
+
+    let mut net_errors = 0u32;
+    let mut ticks = 0usize;
+    while !opts.stop.load(Ordering::SeqCst) {
+        if let Some(limit) = opts.max_ticks {
+            if ticks >= limit {
+                break;
+            }
+        }
+        ticks += 1;
+
+        match daemon_tick(
+            transport,
+            runner,
+            clock,
+            config,
+            opts.github_token,
+            &mut net_errors,
+            err,
+        ) {
+            Ok(true) => return AgentExitCode::TerminalFailed,
+            Ok(false) => {
+                if let Some(limit) = opts.max_ticks {
+                    if ticks >= limit {
+                        break;
+                    }
+                }
+                clock.sleep(Duration::from_secs(config.source.poll_interval_s));
+            }
+            Err(backoff) => {
+                if let Some(limit) = opts.max_ticks {
+                    if ticks >= limit {
+                        break;
+                    }
+                }
+                clock.sleep(backoff);
+            }
+        }
+    }
+    AgentExitCode::Ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::release::{releases_api_url, GitHubAsset, GitHubRelease};
+    use crate::state::AgentState;
+    use crate::traits::fakes::{FakeCliRunner, FakeClock, FakeHttpEntry, FakeHttpTransport};
+    use crate::traits::HttpError;
+    use crate::verify::ReleaseManifest;
+    use minisign::{KeyAlgorithm, KeyPair};
+    use std::io::Cursor;
+
+    fn sign_release_bundle(kp: &KeyPair, tag: &str, firmware: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let manifest = serde_json::to_vec_pretty(&ReleaseManifest {
+            tag: tag.to_string(),
+            commit: "0123456789abcdef".to_string(),
+            expected_banner: format!("AA_BUILD: {tag}"),
+            mcu: "STM32F446RET6".to_string(),
+            preset: "Release".to_string(),
+            size_bytes: firmware.len() as u64,
+            sha256: sha256_hex(firmware),
+            created_at: "2026-12-19T00:00:00Z".to_string(),
+        })
+        .unwrap();
+        let sig = minisign::sign(
+            Some(&kp.pk),
+            &kp.sk,
+            Cursor::new(&manifest),
+            Some("timestamp:1\tfile:manifest.json\thashed"),
+            None,
+        )
+        .unwrap()
+        .to_string()
+        .into_bytes();
+        (manifest, sig)
+    }
+
+    fn publish_to_fake_http(
+        http: &FakeHttpTransport,
+        repo: &str,
+        kp: &KeyPair,
+        tag: &str,
+        firmware: &[u8],
+        etag: &str,
+    ) {
+        let (man, sig) = sign_release_bundle(kp, tag, firmware);
+        let rel = GitHubRelease {
+            tag_name: tag.to_string(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                GitHubAsset {
+                    name: ASSET_MANIFEST.to_string(),
+                    browser_download_url: format!("https://github.com/{repo}/{tag}/manifest.json"),
+                    size: man.len() as u64,
+                },
+                GitHubAsset {
+                    name: ASSET_SIGNATURE.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/{repo}/{tag}/manifest.json.minisig"
+                    ),
+                    size: sig.len() as u64,
+                },
+                GitHubAsset {
+                    name: ASSET_FIRMWARE.to_string(),
+                    browser_download_url: format!("https://github.com/{repo}/{tag}/firmware.bin"),
+                    size: firmware.len() as u64,
+                },
+            ],
+        };
+        http.push_response(
+            releases_api_url(repo),
+            Ok(FakeHttpEntry {
+                status: 200,
+                etag: Some(etag.to_string()),
+                location: None,
+                body: serde_json::to_vec(&vec![rel]).unwrap(),
+            }),
+        );
+        http.push_ok(
+            format!("https://github.com/{repo}/{tag}/manifest.json.minisig"),
+            sig,
+        );
+        http.push_ok(
+            format!("https://github.com/{repo}/{tag}/manifest.json"),
+            man,
+        );
+        http.push_ok(
+            format!("https://github.com/{repo}/{tag}/firmware.bin"),
+            firmware.to_vec(),
+        );
+    }
+
+    fn banner_json_release(tag: &str) -> String {
+        format!(
+            r#"{{"event":"banner","port":"/dev/serial0","baud":115200,"banner":"AA_BUILD: {tag}","value":"{tag}","kind":{{"Release":"{tag}"}},"kind_label":"Release","matched_expect":null}}"#
+        )
+    }
+
+    fn setup_agent_env(tmp: &Path) -> (AgentConfig, KeyPair) {
+        let kp = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+        let pub_path = tmp.join("minisign.pub");
+        fs::write(&pub_path, kp.pk.to_box().unwrap().to_string()).unwrap();
+
+        let state_dir = tmp.join("state");
+        let project_dir = tmp.join("project");
+        fs::create_dir_all(&project_dir).unwrap();
+        fs::write(
+            project_dir.join("stakhal.toml"),
+            "adapter = \"stm32-cube\"\n[serial]\nport = \"/dev/serial0\"\nbaud = 115200\n",
+        )
+        .unwrap();
+
+        let mut cfg = AgentConfig::default();
+        cfg.trust.public_key_file = pub_path;
+        cfg.paths.state_dir = state_dir;
+        cfg.paths.project_dir = project_dir;
+        (cfg, kp)
+    }
+
+    #[test]
+    fn end_to_end_cycle_adopt_stage_apply_and_rollback_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        // 1. Seed v0.1.0 via adopt (with manifest + sig)
+        let fw_010 = b"fw-v0.1.0".to_vec();
+        let (man_010, sig_010) = sign_release_bundle(&kp, "v0.1.0", &fw_010);
+        let fw_path_010 = tmp.path().join("fw010.bin");
+        let man_path_010 = tmp.path().join("man010.json");
+        let sig_path_010 = tmp.path().join("man010.json.minisig");
+        fs::write(&fw_path_010, &fw_010).unwrap();
+        fs::write(&man_path_010, &man_010).unwrap();
+        fs::write(&sig_path_010, &sig_010).unwrap();
+
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        assert_eq!(
+            cmd_adopt(
+                &runner,
+                &cfg,
+                &AdoptRequest {
+                    artifact: &fw_path_010,
+                    tag: "v0.1.0",
+                    manifest: Some(&man_path_010),
+                    signature: Some(&sig_path_010),
+                },
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+
+        // 2. Publish v0.2.0, run one manual poll tick -> stages v0.2.0
+        let fw_020 = b"fw-v0.2.0".to_vec();
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.2.0", &fw_020, "etag-2");
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(1),
+                },
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let st_after_stage = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st_after_stage.phase, AgentPhase::Staged);
+        assert_eq!(st_after_stage.staged.as_ref().unwrap().tag, "v0.2.0");
+
+        // 3. Apply v0.2.0 -> banner query (v0.1.0) + flash (exit 0) -> installed v0.2.0
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        runner.push_cli_ok("verified: v0.2.0 (Release)\n");
+        assert_eq!(
+            cmd_apply(&runner, &clock, &cfg, Some("v0.2.0"), &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        let st_after_020 = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st_after_020.installed_tag.as_deref(), Some("v0.2.0"));
+        assert_eq!(st_after_020.last_good.as_ref().unwrap().tag, "v0.2.0");
+        assert_eq!(st_after_020.phase, AgentPhase::Idle);
+
+        // 4. Publish v0.3.0 in auto mode -> install returns exit 2 -> rolls back to v0.2.0
+        let mut auto_cfg = cfg.clone();
+        auto_cfg.policy.mode = PolicyMode::Auto;
+        let fw_030 = b"fw-v0.3.0-bad".to_vec();
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.3.0", &fw_030, "etag-3");
+        runner.push_cli_ok(banner_json_release("v0.2.0")); // decision banner check
+        runner.push_cli_exit(2, "", "banner mismatch"); // flash v0.3.0 fails verify
+        runner.push_cli_ok("verified: v0.2.0 (Release)\n"); // rollback succeeds
+
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &auto_cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(1),
+                },
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let st_final = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st_final.phase, AgentPhase::RolledBack);
+        assert_eq!(st_final.installed_tag.as_deref(), Some("v0.2.0"));
+        assert_eq!(st_final.failed_tags, vec!["v0.3.0".to_string()]);
+    }
+
+    #[test]
+    fn check_changes_nothing_except_etag_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        let fw = b"fw-0.2.0".to_vec();
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.2.0", &fw, "etag-check");
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+
+        assert_eq!(
+            cmd_check(&http, &runner, &cfg, None, &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        let st = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st.etag.as_deref(), Some("etag-check"));
+        assert!(st.staged.is_none());
+        assert!(st.installed_tag.is_none());
+        assert_eq!(st.phase, AgentPhase::Idle);
+    }
+
+    #[test]
+    fn network_error_triggers_exponential_backoff_without_crashing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = setup_agent_env(tmp.path());
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut err = Vec::new();
+
+        http.push_response(
+            releases_api_url(&cfg.source.repo),
+            Err(HttpError::Transport("dns failed".to_string())),
+        );
+        http.push_response(
+            releases_api_url(&cfg.source.repo),
+            Err(HttpError::Transport("dns failed again".to_string())),
+        );
+
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(2),
+                },
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        assert_eq!(clock.sleeps.borrow().len(), 1);
+        assert!(clock.sleeps.borrow()[0] <= Duration::from_secs(cfg.source.poll_interval_s));
+    }
+
+    #[test]
+    fn clear_failed_and_verify_release_work_on_good_and_tampered_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut cfg, kp) = setup_agent_env(tmp.path());
+        cfg.trust.public_key_file = Path::new("tests/fixtures/v0.1.0/minisign.pub").to_path_buf();
+        let _ = kp;
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        // Good v0.1.0 fixture dir
+        assert_eq!(
+            cmd_verify_release(Path::new("tests/fixtures/v0.1.0"), &cfg, &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        assert!(String::from_utf8_lossy(&out).contains("PASS: v0.1.0"));
+
+        // Tampered copy
+        let bad_dir = tmp.path().join("tampered");
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::copy(
+            "tests/fixtures/v0.1.0/manifest.json",
+            bad_dir.join("manifest.json"),
+        )
+        .unwrap();
+        fs::copy(
+            "tests/fixtures/v0.1.0/manifest.json.minisig",
+            bad_dir.join("manifest.json.minisig"),
+        )
+        .unwrap();
+        let mut fw = fs::read("tests/fixtures/v0.1.0/firmware.bin").unwrap();
+        fw[0] ^= 0xFF;
+        fs::write(bad_dir.join("firmware.bin"), fw).unwrap();
+        assert_eq!(
+            cmd_verify_release(&bad_dir, &cfg, &mut out, &mut err),
+            AgentExitCode::VerificationFailed
+        );
+
+        // clear-failed restores Idle from RolledBack and removes tag
+        let st = AgentState {
+            failed_tags: vec!["v0.3.0".to_string()],
+            blocked_count: 5,
+            phase: AgentPhase::RolledBack,
+            ..Default::default()
+        };
+        save_state_and_status(&cfg.paths.state_dir, &st).unwrap();
+        assert_eq!(
+            cmd_clear_failed(&cfg, "v0.3.0", &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        let reloaded = load_state(&cfg.paths.state_dir).unwrap();
+        assert!(reloaded.failed_tags.is_empty());
+        assert_eq!(reloaded.phase, AgentPhase::Idle);
+        assert_eq!(reloaded.blocked_count, 0);
+    }
+
+    #[test]
+    fn terminal_failed_state_returns_exit_70_immediately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = setup_agent_env(tmp.path());
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut err = Vec::new();
+
+        save_state_and_status(
+            &cfg.paths.state_dir,
+            &AgentState {
+                phase: AgentPhase::Failed,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(1),
+                },
+                &mut err
+            ),
+            AgentExitCode::TerminalFailed
+        );
+        assert!(http.recorded_requests.borrow().is_empty());
+    }
+
+    #[test]
+    fn adopt_works_without_manifest_and_rejects_mismatched_board_banner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = setup_agent_env(tmp.path());
+        let runner = FakeCliRunner::new();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let fw_path = tmp.path().join("adopted.bin");
+        fs::write(&fw_path, b"adopted-fw").unwrap();
+
+        // Board reports wrong tag -> VerificationFailed
+        runner.push_cli_ok(banner_json_release("v0.0.9"));
+        assert_eq!(
+            cmd_adopt(
+                &runner,
+                &cfg,
+                &AdoptRequest {
+                    artifact: &fw_path,
+                    tag: "v0.1.0",
+                    manifest: None,
+                    signature: None,
+                },
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::VerificationFailed
+        );
+
+        // Board reports matching tag -> Ok
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        assert_eq!(
+            cmd_adopt(
+                &runner,
+                &cfg,
+                &AdoptRequest {
+                    artifact: &fw_path,
+                    tag: "v0.1.0",
+                    manifest: None,
+                    signature: None,
+                },
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let st = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st.last_good.unwrap().tag, "v0.1.0");
+    }
+}
