@@ -1284,4 +1284,126 @@ mod tests {
         let st = load_state(&cfg.paths.state_dir).unwrap();
         assert_eq!(st.last_good.unwrap().tag, "v0.1.0");
     }
+
+    #[test]
+    fn failed_tag_is_never_retried_across_subsequent_daemon_ticks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut cfg, kp) = setup_agent_env(tmp.path());
+        cfg.policy.mode = PolicyMode::Auto;
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut err = Vec::new();
+
+        // Seed v0.1.0 as last-good.
+        let fw_010 = b"fw-0.1.0";
+        let lg = store_last_good_image(&cfg.paths.state_dir, "v0.1.0", fw_010, &sha256_hex(fw_010))
+            .unwrap();
+        save_state_and_status(
+            &cfg.paths.state_dir,
+            &AgentState {
+                installed_tag: Some("v0.1.0".to_string()),
+                last_good: Some(lg),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Tick 1: v0.2.0 flashes (exit 2) and rolls back to v0.1.0 -> v0.2.0 recorded in failed_tags.
+        let fw_020 = b"fw-0.2.0-bad";
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.2.0", fw_020, "etag-2");
+        runner.push_cli_ok(banner_json_release("v0.1.0")); // decision banner query
+        runner.push_cli_exit(2, "", "banner mismatch"); // flash v0.2.0 fails
+        runner.push_cli_ok("verified: v0.1.0 (Release)\n"); // rollback succeeds
+
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(1),
+                },
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let calls_after_tick1 = runner.cli_calls.borrow().len();
+        assert_eq!(calls_after_tick1, 3);
+        let http_after_tick1 = http.recorded_requests.borrow().len();
+        assert_eq!(http_after_tick1, 4);
+
+        // Ticks 2 & 3: API still returns v0.2.0 (only API JSON queued; NO assets or CLI flashes).
+        let (man_020, sig_020) = sign_release_bundle(&kp, "v0.2.0", fw_020);
+        let rel_020 = GitHubRelease {
+            tag_name: "v0.2.0".to_string(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                GitHubAsset {
+                    name: ASSET_MANIFEST.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/{}/v0.2.0/manifest.json",
+                        cfg.source.repo
+                    ),
+                    size: man_020.len() as u64,
+                },
+                GitHubAsset {
+                    name: ASSET_SIGNATURE.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/{}/v0.2.0/manifest.json.minisig",
+                        cfg.source.repo
+                    ),
+                    size: sig_020.len() as u64,
+                },
+                GitHubAsset {
+                    name: ASSET_FIRMWARE.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/{}/v0.2.0/firmware.bin",
+                        cfg.source.repo
+                    ),
+                    size: fw_020.len() as u64,
+                },
+            ],
+        };
+        for etag in ["etag-2b", "etag-2c"] {
+            http.push_response(
+                releases_api_url(&cfg.source.repo),
+                Ok(FakeHttpEntry {
+                    status: 200,
+                    etag: Some(etag.to_string()),
+                    location: None,
+                    body: serde_json::to_vec(&vec![rel_020.clone()]).unwrap(),
+                }),
+            );
+        }
+
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(2),
+                },
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        // Zero new CLI calls and only the 2 API polls (no asset downloads or flash retries).
+        assert_eq!(runner.cli_calls.borrow().len(), calls_after_tick1);
+        assert_eq!(http.recorded_requests.borrow().len(), http_after_tick1 + 2);
+
+        let st = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st.failed_tags, vec!["v0.2.0".to_string()]);
+        assert!(st.staged.is_none());
+        assert_eq!(st.phase, AgentPhase::RolledBack);
+    }
 }
