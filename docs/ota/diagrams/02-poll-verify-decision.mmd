@@ -1,0 +1,51 @@
+flowchart TD
+    START(["Poll trigger: run tick, check, or apply"]) --> HTTPS["HTTPS GET api.github.com/repos/OWNER/REPO/releases?per_page=30"]
+    HTTPS --> STATUS{"HTTP status?"}
+    STATUS -->|"Network error"| BACKOFF["Exponential backoff and retry later"]
+    STATUS -->|"304 Not Modified"| REUSE["Reuse cached_candidate if verified"]
+    REUSE --> HAVE_CAND{"Candidate available?"}
+    HAVE_CAND -->|"No"| DONE_NONE(["Nothing to do"])
+    HAVE_CAND -->|"Yes"| DOWNLOAD
+    STATUS -->|"200 OK"| SELECT["Select highest strict semver vMAJOR.MINOR.PATCH (skip drafts, disallowed prereleases, invalid tags)"]
+    SELECT --> HAS_REL{"Eligible release found?"}
+    HAS_REL -->|"No"| CLEAR["Store ETag, clear cached_candidate"]
+    CLEAR --> DONE_NONE
+    HAS_REL -->|"Yes (require manifest.json, .minisig, firmware.bin)"| DOWNLOAD["Download assets from allowlisted HTTPS hosts (streaming size limits)"]
+
+    DOWNLOAD --> SIG["Verify minisign signature against pinned /etc/stakhal-agent/minisign.pub BEFORE parsing manifest.json"]
+    SIG -->|"Invalid"| REJECT["Reject candidate (do NOT store new ETag)"]
+    SIG -->|"Valid"| MANIFEST["Parse manifest.json and check tag, mcu, preset, max_firmware_bytes"]
+    MANIFEST -->|"Mismatch"| REJECT
+    MANIFEST -->|"Valid"| HASH["Verify firmware.bin actual size and SHA-256"]
+    HASH -->|"Mismatch"| REJECT
+    HASH -->|"Valid"| SAVE_CACHE["Persist ETag + cached_candidate (verified=true) in state.json (run only; check is read-only)"]
+
+    SAVE_CACHE --> BANNER["Query board BUILD banner via stakhal-cli banner --json"]
+    BANNER --> DECIDE{"Decision table"}
+
+    DECIDE -->|"phase == Failed"| TERM["TerminalFailed (exit 70, manual recovery)"]
+    DECIDE -->|"phase == Blocked"| BLK["BlockedUntilIntervention"]
+    DECIDE -->|"tag in failed_tags"| SKIP["SkipFailedTag (never auto-retry)"]
+    DECIDE -->|"Board unresponsive (exit 4)"| DEFER_U["DeferUnresponsive (increment blocked_count)"]
+    DECIDE -->|"CLI error"| DEFER_C["DeferCliError (increment blocked_count)"]
+    DECIDE -->|"candidate == board version"| UPTODATE["UpToDate: no flash"]
+    DECIDE -->|"candidate < board and !allow_downgrade"| DOWNG["RefuseDowngrade"]
+    DECIDE -->|"Dev/Dirty/Unknown and !replace_dev_builds"| NONREL["RefuseNonRelease"]
+    DECIDE -->|"require_last_good and last_good is None"| NOLG["RefuseMissingLastGood (run adopt first)"]
+    DECIDE -->|"Eligible to update"| STAGE["Stage verified assets in staging/vX.Y.Z"]
+
+    STAGE --> MODE{"policy.mode?"}
+    MODE -->|"manual (default)"| WAIT["Wait for stakhal-agent apply (prompts unless --yes)"]
+    MODE -->|"auto [unverified on HW]"| GATE
+    WAIT --> GATE{"gate.command exit code?"}
+    GATE -->|"Non-zero"| GDEFER["DeferredGate (retry later)"]
+    GATE -->|"0 or empty"| FLASH["Run stakhal-cli flash [unverified on HW]"]
+
+    subgraph LEGEND["Legend"]
+        L1["Verified on Pi 4 (Dec 2026): HTTPS poll, signature/tamper check, live check"]
+        L2["Unverified on HW: auto mode install, gate command execution, flash"]
+    end
+
+    style L1 fill:#e6f4ea,stroke:#137333,color:#137333
+    style L2 fill:#fef7e0,stroke:#b06000,color:#b06000
+    style FLASH fill:#fef7e0,stroke:#b06000,color:#202124
