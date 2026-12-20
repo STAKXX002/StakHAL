@@ -24,12 +24,22 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Run the OTA polling/staging/installation daemon loop.
-    Run,
+    Run {
+        /// Perform exactly one poll cycle (stage or install per policy mode) and exit.
+        #[arg(long)]
+        once: bool,
+        /// Override `source.poll_interval_s` from config.
+        #[arg(long)]
+        poll_interval_s: Option<u64>,
+    },
     /// Poll once, verify the highest eligible release, and print what would happen.
     Check {
         /// Print machine-readable JSON output.
         #[arg(long)]
         json: bool,
+        /// Ignore any cached ETag and fetch fresh release metadata.
+        #[arg(long)]
+        refresh: bool,
     },
     /// Install a staged release (or poll, verify, and stage the latest if none is staged).
     Apply {
@@ -78,7 +88,7 @@ fn main() -> ExitCode {
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
 
-    let cfg = match AgentConfig::from_file(&cli.config) {
+    let mut cfg = match AgentConfig::from_file(&cli.config) {
         Ok(c) => c,
         Err(e) => {
             let _ = writeln!(
@@ -96,7 +106,17 @@ fn main() -> ExitCode {
     let token = github_token_from_env();
 
     let code = match cli.command {
-        Commands::Run => {
+        Commands::Run {
+            once,
+            poll_interval_s,
+        } => {
+            if let Some(secs) = poll_interval_s {
+                if secs == 0 {
+                    let _ = writeln!(stderr, "error: --poll-interval-s must be greater than 0");
+                    return ExitCode::from(AgentExitCode::Error.as_i32() as u8);
+                }
+                cfg.source.poll_interval_s = secs;
+            }
             let stop = AtomicBool::new(false);
             run_daemon(
                 &transport,
@@ -106,17 +126,18 @@ fn main() -> ExitCode {
                 &DaemonOptions {
                     github_token: token.as_deref(),
                     stop: &stop,
-                    max_ticks: None,
+                    max_ticks: if once { Some(1) } else { None },
                 },
                 &mut stderr,
             )
         }
-        Commands::Check { json } => cmd_check(
+        Commands::Check { json, refresh } => cmd_check(
             &transport,
             &runner,
             &cfg,
             token.as_deref(),
             json,
+            refresh,
             &mut stdout,
             &mut stderr,
         ),

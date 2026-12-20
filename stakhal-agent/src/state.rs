@@ -78,6 +78,10 @@ pub struct AgentState {
     pub etag: Option<String>,
     #[serde(default)]
     pub cached_candidate: Option<CachedCandidate>,
+    #[serde(default)]
+    pub last_poll_time: Option<String>,
+    #[serde(default)]
+    pub last_poll_result: Option<String>,
     pub failed_tags: Vec<String>,
     pub blocked_count: u32,
     pub last_attempt: Option<AttemptRecord>,
@@ -90,6 +94,12 @@ pub struct AgentStatus {
     pub installed_tag: Option<String>,
     pub staged_tag: Option<String>,
     pub last_good: Option<LastGoodRecord>,
+    #[serde(default)]
+    pub etag_cached: bool,
+    #[serde(default)]
+    pub last_poll_time: Option<String>,
+    #[serde(default)]
+    pub last_poll_result: Option<String>,
     pub failed_tags: Vec<String>,
     pub blocked_count: u32,
     pub last_attempt: Option<AttemptRecord>,
@@ -102,6 +112,9 @@ impl From<&AgentState> for AgentStatus {
             installed_tag: s.installed_tag.clone(),
             staged_tag: s.staged.as_ref().map(|r| r.tag.clone()),
             last_good: s.last_good.clone(),
+            etag_cached: s.etag.as_deref().is_some_and(|e| !e.trim().is_empty()),
+            last_poll_time: s.last_poll_time.clone(),
+            last_poll_result: s.last_poll_result.clone(),
             failed_tags: s.failed_tags.clone(),
             blocked_count: s.blocked_count,
             last_attempt: s.last_attempt.clone(),

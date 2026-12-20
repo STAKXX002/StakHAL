@@ -118,6 +118,19 @@ pub fn format_status_human(status: &AgentStatus) -> String {
         }
         None => lines.push("Last good: none".to_string()),
     }
+    lines.push(format!(
+        "ETag cached: {}",
+        if status.etag_cached { "yes" } else { "no" }
+    ));
+    match (
+        status.last_poll_time.as_deref(),
+        status.last_poll_result.as_deref(),
+    ) {
+        (Some(t), Some(r)) => lines.push(format!("Last poll: {t} ({r})")),
+        (Some(t), None) => lines.push(format!("Last poll: {t}")),
+        (None, Some(r)) => lines.push(format!("Last poll: {r}")),
+        (None, None) => lines.push("Last poll: never".to_string()),
+    }
     if status.blocked_count > 0 {
         lines.push(format!("Blocked count: {}", status.blocked_count));
     }
@@ -348,12 +361,14 @@ pub fn cmd_adopt(
     AgentExitCode::Ok
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_check(
     transport: &dyn HttpTransport,
     runner: &dyn CliRunner,
     config: &AgentConfig,
     github_token: Option<&str>,
     json: bool,
+    refresh: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> AgentExitCode {
@@ -373,7 +388,9 @@ pub fn cmd_check(
     };
 
     // `check` is read-only and must NOT overwrite the ETag or cached candidate used by `run`.
-    let poll = match poll_latest_release(transport, &config.source, None, github_token) {
+    // `--refresh` ignores any cached ETag completely.
+    let etag_hint = if refresh { None } else { state.etag.as_deref() };
+    let poll = match poll_latest_release(transport, &config.source, etag_hint, github_token) {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "error polling releases: {e}");
@@ -383,6 +400,24 @@ pub fn cmd_check(
 
     let selected = match poll {
         PollReleasesOutcome::NotModified { .. } => {
+            if let Some(cached) = state.cached_candidate.as_ref().filter(|c| c.verified) {
+                if let Some(ref desc) = cached.last_decision {
+                    if json {
+                        let v = serde_json::json!({
+                            "outcome": "not_modified",
+                            "candidate": cached.tag,
+                            "verified": cached.verified,
+                            "summary": desc,
+                        });
+                        if let Ok(text) = serde_json::to_string_pretty(&v) {
+                            let _ = writeln!(out, "{text}");
+                        }
+                    } else {
+                        let _ = writeln!(out, "no changes (304 Not Modified); last result: {desc}");
+                    }
+                    return AgentExitCode::Ok;
+                }
+            }
             if json {
                 if let Ok(text) = serde_json::to_string_pretty(&CheckOutcome::NotModified) {
                     let _ = writeln!(out, "{text}");
@@ -813,9 +848,14 @@ pub fn cmd_apply(
     }
 }
 
-/// Run a single daemon poll/stage/install iteration cleanly.
-/// Returns `Ok(true)` if terminal failure (`exit 70`) has been entered and daemon must stop.
-pub fn daemon_tick(
+struct PollLogSummary {
+    timestamp: String,
+    http_status: String,
+    candidate: String,
+    decision: String,
+}
+
+fn daemon_tick_inner(
     transport: &dyn HttpTransport,
     runner: &dyn CliRunner,
     clock: &dyn Clock,
@@ -823,12 +863,21 @@ pub fn daemon_tick(
     github_token: Option<&str>,
     net_errors: &mut u32,
     err: &mut dyn Write,
-) -> Result<bool, Duration> {
+) -> (Result<bool, Duration>, PollLogSummary) {
+    let ts = clock.info_timestamp();
+    let mut summary = PollLogSummary {
+        timestamp: ts.clone(),
+        http_status: "skipped".to_string(),
+        candidate: "none".to_string(),
+        decision: "none".to_string(),
+    };
+
     let pk = match config.load_public_key() {
         Ok(k) => k,
         Err(e) => {
             let _ = writeln!(err, "fatal public key error: {e}");
-            return Ok(true);
+            summary.decision = "fatal_public_key_error".to_string();
+            return (Ok(true), summary);
         }
     };
     let mut state = match load_state(&config.paths.state_dir) {
@@ -836,11 +885,15 @@ pub fn daemon_tick(
         Err(e) => {
             let _ = writeln!(err, "error loading state: {e}");
             *net_errors = net_errors.saturating_add(1);
-            return Err(compute_backoff_duration(
-                config.source.poll_interval_s,
-                *net_errors,
-                clock.monotonic_ms(),
-            ));
+            summary.decision = "state_load_error".to_string();
+            return (
+                Err(compute_backoff_duration(
+                    config.source.poll_interval_s,
+                    *net_errors,
+                    clock.monotonic_ms(),
+                )),
+                summary,
+            );
         }
     };
 
@@ -849,7 +902,8 @@ pub fn daemon_tick(
             err,
             "agent is in terminal failed state; exiting with status 70"
         );
-        return Ok(true);
+        summary.decision = "terminal_failed".to_string();
+        return (Ok(true), summary);
     }
 
     if state.phase == AgentPhase::Blocked {
@@ -858,7 +912,11 @@ pub fn daemon_tick(
             "agent is blocked after {} attempts; waiting for operator intervention",
             state.blocked_count
         );
-        return Ok(false);
+        summary.decision = format!("blocked({})", state.blocked_count);
+        state.last_poll_time = Some(ts);
+        state.last_poll_result = Some(summary.decision.clone());
+        let _ = save_state_and_status(&config.paths.state_dir, &state);
+        return (Ok(false), summary);
     }
 
     let poll = match poll_latest_release(
@@ -878,18 +936,18 @@ pub fn daemon_tick(
                 *net_errors,
                 clock.monotonic_ms(),
             );
-            let _ = writeln!(
-                err,
-                "network/release poll error (attempt {}; backing off {}s): {e}",
-                *net_errors,
-                wait.as_secs()
-            );
-            return Err(wait);
+            summary.http_status = "error".to_string();
+            summary.decision = format!("poll_error({e})");
+            state.last_poll_time = Some(ts);
+            state.last_poll_result = Some(summary.decision.clone());
+            let _ = save_state_and_status(&config.paths.state_dir, &state);
+            return (Err(wait), summary);
         }
     };
 
     let (selected_opt, response_etag, from_304) = match poll {
         PollReleasesOutcome::NotModified { .. } => {
+            summary.http_status = "304".to_string();
             let reused = state.cached_candidate.as_ref().and_then(|c| {
                 if !c.verified {
                     return None;
@@ -906,32 +964,50 @@ pub fn daemon_tick(
             });
             (reused, state.etag.clone(), true)
         }
-        PollReleasesOutcome::Selected { release, etag } => (release, etag, false),
+        PollReleasesOutcome::Selected { release, etag } => {
+            summary.http_status = "200".to_string();
+            (release, etag, false)
+        }
     };
+
+    state.last_poll_time = Some(ts);
 
     if !from_304 && selected_opt.is_none() {
         // 200 OK with no eligible releases: safe to store ETag and clear any cached candidate.
         state.etag = response_etag;
         state.cached_candidate = None;
+        summary.decision = "no_eligible_releases".to_string();
+        state.last_poll_result = Some(format!(
+            "HTTP {} candidate=none {}",
+            summary.http_status, summary.decision
+        ));
         let _ = save_state_and_status(&config.paths.state_dir, &state);
     } else if let Some(selected) = selected_opt {
+        summary.candidate = selected.tag.clone();
         let already_staged = state.staged.as_ref().is_some_and(|s| s.tag == selected.tag)
             && !state.failed_tags.contains(&selected.tag);
 
-        if already_staged && !from_304 {
-            // 200 OK confirmed the already-staged release is still the best candidate.
-            state.etag = response_etag;
-            state.cached_candidate = Some(CachedCandidate {
-                tag: selected.tag.clone(),
-                verified: true,
-                manifest_url: selected.manifest_url.clone(),
-                signature_url: selected.signature_url.clone(),
-                firmware_url: selected.firmware_url.clone(),
-                firmware_asset_size: selected.firmware_asset_size,
-                last_decision: Some("staged".to_string()),
-            });
+        if already_staged {
+            summary.decision = "already_staged".to_string();
+            if !from_304 {
+                // 200 OK confirmed the already-staged release is still the best candidate.
+                state.etag = response_etag;
+                state.cached_candidate = Some(CachedCandidate {
+                    tag: selected.tag.clone(),
+                    verified: true,
+                    manifest_url: selected.manifest_url.clone(),
+                    signature_url: selected.signature_url.clone(),
+                    firmware_url: selected.firmware_url.clone(),
+                    firmware_asset_size: selected.firmware_asset_size,
+                    last_decision: Some("staged".to_string()),
+                });
+            }
+            state.last_poll_result = Some(format!(
+                "HTTP {} candidate={} {}",
+                summary.http_status, summary.candidate, summary.decision
+            ));
             let _ = save_state_and_status(&config.paths.state_dir, &state);
-        } else if !already_staged && !state.failed_tags.contains(&selected.tag) {
+        } else if !state.failed_tags.contains(&selected.tag) {
             match download_and_verify_release(
                 transport,
                 &config.source,
@@ -958,11 +1034,16 @@ pub fn daemon_tick(
                     let board = match query_board_banner(runner, config) {
                         Ok(b) => b,
                         Err(e) => {
-                            cached.last_decision = Some(format!("banner_query_error: {e}"));
+                            let desc = format!("banner_query_error: {e}");
+                            cached.last_decision = Some(desc.clone());
                             state.cached_candidate = Some(cached);
+                            summary.decision = desc;
+                            state.last_poll_result = Some(format!(
+                                "HTTP {} candidate={} {}",
+                                summary.http_status, summary.candidate, summary.decision
+                            ));
                             let _ = save_state_and_status(&config.paths.state_dir, &state);
-                            let _ = writeln!(err, "error querying board banner: {e}");
-                            return Ok(false);
+                            return (Ok(false), summary);
                         }
                     };
                     let decision = decide_update(
@@ -972,9 +1053,15 @@ pub fn daemon_tick(
                         &config.policy,
                         &state,
                     );
-                    cached.last_decision =
-                        Some(decision.format_human(&verified.manifest.tag, config.policy.mode));
+                    let human_decision =
+                        decision.format_human(&verified.manifest.tag, config.policy.mode);
+                    cached.last_decision = Some(human_decision.clone());
                     state.cached_candidate = Some(cached);
+                    summary.decision = human_decision.clone();
+                    state.last_poll_result = Some(format!(
+                        "HTTP {} candidate={} {}",
+                        summary.http_status, summary.candidate, summary.decision
+                    ));
                     match decision {
                         UpdateDecision::ProceedToUpdate => {
                             match stage_release_files(
@@ -988,13 +1075,22 @@ pub fn daemon_tick(
                                 Ok(staged) => {
                                     state.staged = Some(staged);
                                     state.phase = AgentPhase::Staged;
+                                    summary.decision = format!("staged {}", verified.manifest.tag);
+                                    state.last_poll_result = Some(format!(
+                                        "HTTP {} candidate={} {}",
+                                        summary.http_status, summary.candidate, summary.decision
+                                    ));
                                     cleanup_old_images(&config.paths.state_dir, &state);
                                     let _ = save_state_and_status(&config.paths.state_dir, &state);
                                 }
                                 Err(e) => {
+                                    summary.decision = format!("stage_error: {e}");
+                                    state.last_poll_result = Some(format!(
+                                        "HTTP {} candidate={} {}",
+                                        summary.http_status, summary.candidate, summary.decision
+                                    ));
                                     let _ = save_state_and_status(&config.paths.state_dir, &state);
-                                    let _ = writeln!(err, "failed staging release: {e}");
-                                    return Ok(false);
+                                    return (Ok(false), summary);
                                 }
                             }
                         }
@@ -1011,16 +1107,10 @@ pub fn daemon_tick(
                                 time: clock.info_timestamp(),
                             });
                             let _ = save_state_and_status(&config.paths.state_dir, &state);
-                            return Ok(false);
+                            return (Ok(false), summary);
                         }
-                        other => {
+                        _ => {
                             let _ = save_state_and_status(&config.paths.state_dir, &state);
-                            let _ = writeln!(
-                                err,
-                                "release {} not applied: {}",
-                                verified.manifest.tag,
-                                other.format_human(&verified.manifest.tag, config.policy.mode)
-                            );
                         }
                     }
                 }
@@ -1031,57 +1121,125 @@ pub fn daemon_tick(
                         *net_errors,
                         clock.monotonic_ms(),
                     );
-                    let _ = writeln!(err, "HTTP download error for {}: {e}", selected.tag);
-                    return Err(wait);
+                    summary.decision = format!("download_error: {e}");
+                    state.last_poll_result = Some(format!(
+                        "HTTP {} candidate={} {}",
+                        summary.http_status, summary.candidate, summary.decision
+                    ));
+                    let _ = save_state_and_status(&config.paths.state_dir, &state);
+                    return (Err(wait), summary);
                 }
                 Err(e) => {
                     // Verification failed: deliberately do NOT store the new ETag.
-                    let _ = writeln!(err, "rejected release {}: {e}", selected.tag);
+                    summary.decision = format!("rejected: {e}");
+                    state.last_poll_result = Some(format!(
+                        "HTTP {} candidate={} {}",
+                        summary.http_status, summary.candidate, summary.decision
+                    ));
+                    let _ = save_state_and_status(&config.paths.state_dir, &state);
                 }
             }
-        } else if !from_304 && state.failed_tags.contains(&selected.tag) {
-            state.etag = response_etag;
-            state.cached_candidate = Some(CachedCandidate {
-                tag: selected.tag.clone(),
-                verified: true,
-                manifest_url: selected.manifest_url.clone(),
-                signature_url: selected.signature_url.clone(),
-                firmware_url: selected.firmware_url.clone(),
-                firmware_asset_size: selected.firmware_asset_size,
-                last_decision: Some("skipped_failed_tag".to_string()),
-            });
+        } else {
+            summary.decision = "skipped_failed_tag".to_string();
+            if !from_304 {
+                state.etag = response_etag;
+                state.cached_candidate = Some(CachedCandidate {
+                    tag: selected.tag.clone(),
+                    verified: true,
+                    manifest_url: selected.manifest_url.clone(),
+                    signature_url: selected.signature_url.clone(),
+                    firmware_url: selected.firmware_url.clone(),
+                    firmware_asset_size: selected.firmware_asset_size,
+                    last_decision: Some("skipped_failed_tag".to_string()),
+                });
+            }
+            state.last_poll_result = Some(format!(
+                "HTTP {} candidate={} {}",
+                summary.http_status, summary.candidate, summary.decision
+            ));
             let _ = save_state_and_status(&config.paths.state_dir, &state);
         }
+    } else {
+        summary.decision = "no_cached_candidate".to_string();
+        state.last_poll_result = Some(format!(
+            "HTTP {} candidate=none {}",
+            summary.http_status, summary.decision
+        ));
+        let _ = save_state_and_status(&config.paths.state_dir, &state);
     }
 
     if config.policy.mode == PolicyMode::Auto {
         if let Some(staged) = state.staged.clone() {
             match install_staged_release(runner, clock, config, &mut state, &staged) {
+                Ok(InstallOutcome::Installed { tag }) => {
+                    summary.decision = format!("installed {tag}");
+                    state.last_poll_result = Some(format!(
+                        "HTTP {} candidate={} {}",
+                        summary.http_status, summary.candidate, summary.decision
+                    ));
+                    let _ = save_state_and_status(&config.paths.state_dir, &state);
+                }
                 Ok(InstallOutcome::RolledBack {
                     failed_tag,
                     restored_tag,
                 }) => {
-                    let _ = writeln!(
-                        err,
-                        "install of {failed_tag} failed; rolled back to {restored_tag}"
-                    );
+                    summary.decision = format!("rolled_back {failed_tag}->{restored_tag}");
+                    state.last_poll_result = Some(format!(
+                        "HTTP {} candidate={} {}",
+                        summary.http_status, summary.candidate, summary.decision
+                    ));
+                    let _ = save_state_and_status(&config.paths.state_dir, &state);
                 }
                 Ok(other) => {
-                    let _ = writeln!(err, "auto install result: {other:?}");
+                    summary.decision = format!("auto_install: {other:?}");
                 }
                 Err(InstallError::TerminalRollbackFailed { message }) => {
                     let _ = writeln!(err, "{message}");
-                    return Ok(true);
+                    summary.decision = "terminal_rollback_failed".to_string();
+                    return (Ok(true), summary);
                 }
                 Err(e) => {
-                    let _ = writeln!(err, "auto install error: {e}");
+                    summary.decision = format!("auto_install_error: {e}");
                 }
             }
         }
     }
 
     let _ = (ASSET_MANIFEST, ASSET_SIGNATURE, ASSET_FIRMWARE);
-    Ok(false)
+    (Ok(false), summary)
+}
+
+/// Run a single daemon poll/stage/install iteration cleanly.
+/// Returns `Ok(true)` if terminal failure (`exit 70`) has been entered and daemon must stop.
+pub fn daemon_tick(
+    transport: &dyn HttpTransport,
+    runner: &dyn CliRunner,
+    clock: &dyn Clock,
+    config: &AgentConfig,
+    github_token: Option<&str>,
+    net_errors: &mut u32,
+    err: &mut dyn Write,
+) -> Result<bool, Duration> {
+    let (result, summary) = daemon_tick_inner(
+        transport,
+        runner,
+        clock,
+        config,
+        github_token,
+        net_errors,
+        err,
+    );
+    let next_s = match &result {
+        Ok(true) => 0,
+        Ok(false) => config.source.poll_interval_s,
+        Err(backoff) => backoff.as_secs(),
+    };
+    let _ = writeln!(
+        err,
+        "{} http={} candidate={} decision=\"{}\" next_poll_s={}",
+        summary.timestamp, summary.http_status, summary.candidate, summary.decision, next_s
+    );
+    result
 }
 
 pub struct DaemonOptions<'a> {
@@ -1113,7 +1271,7 @@ pub fn run_daemon(
         }
         ticks += 1;
 
-        match daemon_tick(
+        let (result, summary) = daemon_tick_inner(
             transport,
             runner,
             clock,
@@ -1121,21 +1279,34 @@ pub fn run_daemon(
             opts.github_token,
             &mut net_errors,
             err,
-        ) {
+        );
+        let exiting = matches!(result, Ok(true)) || opts.max_ticks.is_some_and(|l| ticks >= l);
+        let next_s = if exiting {
+            0
+        } else {
+            match &result {
+                Ok(false) => config.source.poll_interval_s,
+                Ok(true) => 0,
+                Err(backoff) => backoff.as_secs(),
+            }
+        };
+        let _ = writeln!(
+            err,
+            "{} http={} candidate={} decision=\"{}\" next_poll_s={}",
+            summary.timestamp, summary.http_status, summary.candidate, summary.decision, next_s
+        );
+
+        match result {
             Ok(true) => return AgentExitCode::TerminalFailed,
             Ok(false) => {
-                if let Some(limit) = opts.max_ticks {
-                    if ticks >= limit {
-                        break;
-                    }
+                if exiting {
+                    break;
                 }
                 clock.sleep(Duration::from_secs(config.source.poll_interval_s));
             }
             Err(backoff) => {
-                if let Some(limit) = opts.max_ticks {
-                    if ticks >= limit {
-                        break;
-                    }
+                if exiting {
+                    break;
                 }
                 clock.sleep(backoff);
             }
@@ -1395,7 +1566,7 @@ mod tests {
         runner.push_cli_ok(banner_json_release("v0.1.0"));
 
         assert_eq!(
-            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
+            cmd_check(&http, &runner, &cfg, None, false, false, &mut out, &mut err),
             AgentExitCode::Ok
         );
         let st = load_state(&cfg.paths.state_dir).unwrap();
@@ -1503,7 +1674,7 @@ mod tests {
         runner.push_cli_ok(banner_json_release("v0.1.0"));
 
         assert_eq!(
-            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
+            cmd_check(&http, &runner, &cfg, None, false, false, &mut out, &mut err),
             AgentExitCode::Ok
         );
         assert!(load_state(&cfg.paths.state_dir).unwrap().etag.is_none());
@@ -1765,7 +1936,7 @@ mod tests {
         runner.push_cli_ok(banner_json_release("v0.1.0"));
         out.clear();
         assert_eq!(
-            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
+            cmd_check(&http, &runner, &cfg, None, false, false, &mut out, &mut err),
             AgentExitCode::Ok
         );
         assert_eq!(
@@ -1778,7 +1949,7 @@ mod tests {
         runner.push_cli_ok(banner_json_release("v0.1.0"));
         out.clear();
         assert_eq!(
-            cmd_check(&http, &runner, &cfg, None, true, &mut out, &mut err),
+            cmd_check(&http, &runner, &cfg, None, true, false, &mut out, &mut err),
             AgentExitCode::Ok
         );
         let check_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
@@ -1793,7 +1964,7 @@ mod tests {
         runner.push_cli_ok(banner_json_release("v0.1.0"));
         out.clear();
         assert_eq!(
-            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
+            cmd_check(&http, &runner, &cfg, None, false, false, &mut out, &mut err),
             AgentExitCode::Ok
         );
         assert_eq!(
@@ -2372,5 +2543,97 @@ mod tests {
                 .tag,
             "v0.2.0"
         );
+    }
+
+    #[test]
+    fn check_refresh_ignores_cached_etag_and_run_logs_poll_and_updates_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        // Seed a cached ETag in state.json.
+        let mut st = load_state(&cfg.paths.state_dir).unwrap();
+        st.etag = Some("etag-cached".to_string());
+        save_state_and_status(&cfg.paths.state_dir, &st).unwrap();
+
+        // `check --refresh` must NOT send If-None-Match.
+        publish_to_fake_http(
+            &http,
+            &cfg.source.repo,
+            &kp,
+            "v0.2.0",
+            b"fw-0.2.0",
+            "etag-new",
+        );
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        assert_eq!(
+            cmd_check(&http, &runner, &cfg, None, false, true, &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        {
+            let reqs = http.recorded_requests.borrow();
+            assert!(!reqs[0].1.iter().any(|(k, _)| k == "If-None-Match"));
+        }
+        assert_eq!(
+            load_state(&cfg.paths.state_dir).unwrap().etag.as_deref(),
+            Some("etag-cached")
+        );
+
+        // `run --once` (max_ticks: Some(1)) logs one line to stderr and populates last_poll_* + etag_cached.
+        http.recorded_requests.borrow_mut().clear();
+        publish_to_fake_http(
+            &http,
+            &cfg.source.repo,
+            &kp,
+            "v0.2.0",
+            b"fw-0.2.0",
+            "etag-run",
+        );
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        let stop = AtomicBool::new(false);
+        err.clear();
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(1),
+                },
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let log_line = String::from_utf8(err.clone()).unwrap();
+        assert!(log_line.contains("http=200"), "log: {log_line}");
+        assert!(log_line.contains("candidate=v0.2.0"), "log: {log_line}");
+        assert!(log_line.contains("staged v0.2.0"), "log: {log_line}");
+        assert!(log_line.contains("next_poll_s=0"), "log: {log_line}");
+
+        out.clear();
+        err.clear();
+        cmd_status(&cfg, false, &mut out, &mut err);
+        let status_txt = String::from_utf8(out.clone()).unwrap();
+        assert!(status_txt.contains("ETag cached: yes"), "{status_txt}");
+        assert!(status_txt.contains("Last poll:"), "{status_txt}");
+        assert!(status_txt.contains("staged v0.2.0"), "{status_txt}");
+
+        out.clear();
+        cmd_status(&cfg, true, &mut out, &mut err);
+        let status_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(status_json["etag_cached"], true);
+        assert!(status_json["last_poll_time"].is_string());
+        assert!(status_json["last_poll_result"]
+            .as_str()
+            .unwrap()
+            .contains("staged v0.2.0"));
     }
 }
