@@ -1,0 +1,37 @@
+flowchart LR
+    subgraph SETUP_A["Setup A: Current Prototype (Nucleo + Raspberry Pi 4)"]
+        PI_A["Raspberry Pi 4"]
+        NUCLEO["Nucleo-F446RE<br/>(STM32F446RET6)"]
+        STLINK["On-board ST-Link<br/>(USB)"]
+        UART_BL["Optional BOOT0 / NRST wires<br/>& UART bootloader (stm32flash)<br/>(not used for OTA, flaky on the bare board)"]
+
+        PI_A <-->|"ST-Link USB cable<br/>(power, SWD flashing via st-flash,<br/>USART2 virtual COM)"| STLINK
+        STLINK <-->|"SWD + power + VCP"| NUCLEO
+        PI_A <-->|"Jumper wires (/dev/serial0, 115200 8N1)<br/>GPIO14 TXD -> USART3 PC11 RX<br/>GPIO15 RXD <- USART3 PC10 TX<br/>(command link & BUILD banner)"| NUCLEO
+        PI_A -.->|"not used for OTA"| UART_BL
+        UART_BL -.->|"flaky on bare board"| NUCLEO
+    end
+
+    subgraph SETUP_B["Setup B: Planned Custom PCB (planned, config parses, not verified on a real target)"]
+        PI_B["Raspberry Pi 4"]
+        J10["Header J10<br/>(USART2)"]
+        J11["Header J11<br/>(SWD)"]
+        PCB_MCU["Custom PCB<br/>STM32F446RET6"]
+
+        PI_B <-->|"Serial (/dev/serial0, 115200 8N1)<br/>GPIO14 TXD / GPIO15 RXD"| J10
+        J10 <-->|"USART2"| PCB_MCU
+        PI_B <-->|"openocd-gpio (linuxgpiod bit-banged SWD)<br/>GPIO22 -> SWCLK<br/>GPIO23 <-> SWDIO<br/>GPIO6 -> NRST"| J11
+        J11 <-->|"SWD + SRST"| PCB_MCU
+    end
+
+    subgraph LEGEND["Legend"]
+        L1["Solid arrow: active OTA wiring (flash step itself unverified on HW)"]
+        L2["Dashed arrow: optional / not used for OTA"]
+        L3["Setup B: planned, config parses, not verified on a real target"]
+    end
+
+    style L1 fill:#e6f4ea,stroke:#137333,color:#137333
+    style L2 fill:#f1f3f4,stroke:#5f6368,color:#5f6368
+    style L3 fill:#fef7e0,stroke:#b06000,color:#b06000
+    style UART_BL fill:#f1f3f4,stroke:#5f6368,stroke-dasharray:5 5,color:#5f6368
+    style SETUP_B fill:#fef7e0,stroke:#b06000,color:#202124
