@@ -1,0 +1,41 @@
+flowchart TD
+    subgraph DEV["Developer & CI (Build Side)"]
+        A["Developer pushes annotated tag vX.Y.Z"] --> B["GitHub Actions workflow"]
+        B --> C["Run host unit tests"]
+        C --> D["Build Release firmware with pinned Arm toolchain"]
+        D --> E["Create firmware.bin and manifest.json"]
+        E --> F["Sign manifest.json with minisign<br/>(secret key in GitHub Secrets)"]
+        F --> G["Publish GitHub Release<br/>(firmware.bin, manifest.json, manifest.json.minisig)"]
+    end
+
+    subgraph PI["Raspberry Pi 4 (Field Device)"]
+        H["stakhal-agent<br/>(poll over HTTPS with ETag)"]
+        I["Verify signature, manifest, sha256, size<br/>(LIVE check verified Dec 2026)"]
+        J["Stage candidate in /var/lib/stakhal-agent/staging"]
+        K["stakhal-cli flash<br/>(SWD via st-flash) [unverified on HW]"]
+        L["Read BUILD banner over /dev/serial0<br/>to confirm version [unverified on HW]"]
+    end
+
+    subgraph MCU["STM32F446 Target (Nucleo)"]
+        M["Flash via ST-Link USB SWD<br/>(0x08000000)"]
+        N["UART3 command link<br/>(115200 8N1)"]
+    end
+
+    G -->|"HTTPS GET api.github.com<br/>(If-None-Match ETag)"| H
+    H --> I
+    I --> J
+    J -->|"manual: stakhal-agent apply<br/>auto: daemon [unverified on HW]"| K
+    K -->|"st-flash --reset write"| M
+    M --> N
+    N -->|"AA_BUILD: vX.Y.Z"| L
+    L -->|"confirm or roll back [unverified on HW]"| H
+
+    subgraph LEGEND["Legend"]
+        L1["Verified on Pi 4 (Dec 2026): verify-release, tamper exit 2, adopt, live check"]
+        L2["Unverified on HW: real apply flash, rollback, systemd service"]
+    end
+
+    style L1 fill:#e6f4ea,stroke:#137333,color:#137333
+    style L2 fill:#fef7e0,stroke:#b06000,color:#b06000
+    style K fill:#fef7e0,stroke:#b06000,color:#202124
+    style L fill:#fef7e0,stroke:#b06000,color:#202124
