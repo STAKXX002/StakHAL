@@ -1,0 +1,55 @@
+sequenceDiagram
+    autonumber
+    participant Agent as stakhal-agent
+    participant CLI as stakhal-cli
+    participant Serial as Serial (/dev/serial0)
+    participant Flasher as st-flash (SWD)
+    participant MCU as STM32F446
+
+    Note over Agent,MCU: End-to-end apply flash and rollback sequence [unverified on real Pi 4 + STM32F446 hardware]
+
+    Agent->>Agent: Verify staged sha256 and run gate.command (defer if non-zero)
+    Agent->>CLI: flash <project_dir> --artifact <fw> --expect vX.Y.Z --skip-if-current
+    CLI->>CLI: Acquire flock (/run/lock/stakhal-flash.lock)
+
+    CLI->>Serial: Step 1: SerialConfig (115200 8N1)
+    CLI->>Serial: Step 2: PollCommand "BUILD" (timeout 2000ms, interval 300ms)
+    Serial->>MCU: BUILD
+    MCU-->>Serial: AA_BUILD: v0.1.0
+    Serial-->>CLI: Preflight banner matched
+
+    CLI->>Serial: Step 3: SerialSend "STOP"
+    Serial->>MCU: STOP
+    CLI->>Serial: Step 4: SerialRelease (close port)
+
+    CLI->>Flasher: Step 5: st-flash --reset write firmware.bin 0x08000000 (timeout 60s, max 3 tries)
+    Flasher->>MCU: SWD erase, write, verify, reset
+    Flasher-->>CLI: Exit status
+
+    CLI->>Serial: Step 6: SerialConfig (115200 8N1, reopen)
+    CLI->>Serial: Step 7: PollCommand "BUILD" (timeout 5000ms, interval 300ms)
+    Serial->>MCU: BUILD
+    MCU-->>Serial: AA_BUILD: vX.Y.Z
+    Serial-->>CLI: Post-flash banner
+
+    CLI->>CLI: Release flash lock and exit with code
+
+    alt exit 0 (verified match)
+        CLI-->>Agent: exit 0 (verified)
+        Agent->>Agent: Store new last_good, set installed_tag, clear staged, phase = Idle
+    else exit 2 (banner mismatch or rejected) or exit 3 (flash failed)
+        CLI-->>Agent: exit 2 or exit 3
+        Agent->>Agent: Add tag to failed_tags, clear staged
+        Agent->>CLI: Rollback: flash <project_dir> --artifact <last_good> --expect <last_good_tag> (NO --skip-if-current)
+        alt rollback succeeds (exit 0)
+            Agent->>Agent: phase = RolledBack (never auto-retry failed tag)
+        else rollback fails or no last_good
+            Agent->>Agent: phase = Failed, exit 70 (terminal; systemd RestartPreventExitStatus=70)
+        end
+    else exit 4 (policy deferred, lock held, or unresponsive)
+        CLI-->>Agent: exit 4
+        Agent->>Agent: No rollback; increment blocked_count (phase = Blocked at max_blocked_retries)
+    else exit 5 (invalid plan or manifest)
+        CLI-->>Agent: exit 5
+        Agent->>Agent: Stop without rollback (report InvalidPlanOrManifest)
+    end
