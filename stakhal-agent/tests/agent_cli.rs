@@ -201,7 +201,7 @@ exit 3
 
     // 1. `apply` fails install (exit 3) AND fails rollback (exit 3) -> terminal Failed + process exit 70
     let apply_out = Command::new(bin())
-        .args(["--config", cfg_path.to_str().unwrap(), "apply"])
+        .args(["--config", cfg_path.to_str().unwrap(), "apply", "--yes"])
         .output()
         .unwrap();
     assert_eq!(apply_out.status.code(), Some(70));

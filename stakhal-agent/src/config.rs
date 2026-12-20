@@ -257,6 +257,24 @@ impl AgentConfig {
         }
         ("/dev/serial0".to_string(), 115_200)
     }
+
+    /// Resolve the flash programmer from `<project_dir>/stakhal.toml`,
+    /// falling back to `"st-flash"`.
+    pub fn resolve_flash_programmer(&self) -> String {
+        if let Ok(Some(parsed)) = load_manifest_from_dir(&self.paths.project_dir) {
+            if let Some(prog) = parsed
+                .manifest
+                .flash
+                .programmer
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return prog.to_string();
+            }
+        }
+        "st-flash".to_string()
+    }
 }
 
 /// Load and validate a minisign public key from disk, refusing placeholder keys.

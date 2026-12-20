@@ -15,7 +15,7 @@ use crate::verify::{
 use semver::Version;
 use serde::Serialize;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -478,11 +478,35 @@ pub fn cmd_check(
     AgentExitCode::Ok
 }
 
+pub struct ApplyOptions<'a> {
+    pub tag_filter: Option<&'a str>,
+    pub yes: bool,
+    pub is_interactive: bool,
+    pub github_token: Option<&'a str>,
+}
+
+fn format_current_board_version(board: &BoardBannerStatus, fallback: Option<&str>) -> String {
+    match board {
+        BoardBannerStatus::Release { tag, .. } => tag.clone(),
+        BoardBannerStatus::NonRelease { kind_label, value } => {
+            if value.is_empty() {
+                kind_label.clone()
+            } else {
+                format!("{kind_label} ({value})")
+            }
+        }
+        _ => fallback.unwrap_or("unknown").to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn cmd_apply(
+    transport: &dyn HttpTransport,
     runner: &dyn CliRunner,
     clock: &dyn Clock,
     config: &AgentConfig,
-    tag_filter: Option<&str>,
+    opts: &ApplyOptions<'_>,
+    input: &mut dyn BufRead,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> AgentExitCode {
@@ -509,25 +533,143 @@ pub fn cmd_apply(
         return AgentExitCode::TerminalFailed;
     }
 
-    let Some(staged) = state.staged.clone() else {
-        let _ = writeln!(err, "error: no staged release found");
-        return AgentExitCode::Error;
-    };
-
-    if let Some(req_tag) = tag_filter {
+    if let Some(req_tag) = opts.tag_filter {
         if let Err(e) = validate_release_tag(req_tag) {
             let _ = writeln!(err, "error: {e}");
             return AgentExitCode::Error;
         }
-        if staged.tag != req_tag {
-            let _ = writeln!(
-                err,
-                "error: requested tag '{req_tag}' does not match staged tag '{}'",
-                staged.tag
-            );
+    }
+
+    let mut cached_board: Option<BoardBannerStatus> = None;
+
+    let staged = if let Some(existing) = state.staged.clone() {
+        if let Some(req_tag) = opts.tag_filter {
+            if existing.tag != req_tag {
+                let _ = writeln!(
+                    err,
+                    "error: requested tag '{req_tag}' does not match staged tag '{}'",
+                    existing.tag
+                );
+                return AgentExitCode::Error;
+            }
+        }
+        existing
+    } else {
+        // Nothing staged: perform one fresh poll (bypassing ETag so a prior `check` cannot mask
+        // an available release with 304 Not Modified), verify, and stage the best candidate.
+        let poll = match poll_latest_release(transport, &config.source, None, opts.github_token) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = writeln!(err, "error polling releases: {e}");
+                return AgentExitCode::Error;
+            }
+        };
+        let selected = match poll {
+            PollReleasesOutcome::NotModified { .. } => {
+                let _ = writeln!(out, "no eligible releases found");
+                return AgentExitCode::Ok;
+            }
+            PollReleasesOutcome::Selected { release, etag } => {
+                if etag != state.etag {
+                    state.etag = etag;
+                }
+                match release {
+                    Some(r) => r,
+                    None => {
+                        let _ = save_state_and_status(&config.paths.state_dir, &state);
+                        let _ = writeln!(out, "no eligible releases found");
+                        return AgentExitCode::Ok;
+                    }
+                }
+            }
+        };
+        if let Some(req_tag) = opts.tag_filter {
+            if selected.tag != req_tag {
+                let _ = writeln!(
+                    err,
+                    "error: requested tag '{req_tag}' does not match latest eligible release '{}'",
+                    selected.tag
+                );
+                return AgentExitCode::Error;
+            }
+        }
+        let verified = match download_and_verify_release(
+            transport,
+            &config.source,
+            &config.trust,
+            &pk,
+            &selected,
+            opts.github_token,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = writeln!(err, "verification failed for {}: {e}", selected.tag);
+                return AgentExitCode::VerificationFailed;
+            }
+        };
+        let board = match query_board_banner(runner, config) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = writeln!(err, "error querying board banner: {e}");
+                return AgentExitCode::Error;
+            }
+        };
+        let mut eval_state = state.clone();
+        if eval_state.phase == AgentPhase::Blocked {
+            eval_state.phase = AgentPhase::Idle;
+        }
+        let decision = decide_update(
+            &verified.manifest.tag,
+            &selected.version,
+            &board,
+            &config.policy,
+            &eval_state,
+        );
+        match decision {
+            UpdateDecision::ProceedToUpdate => {}
+            UpdateDecision::UpToDate { ref running_tag } => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    decision.format_human(&verified.manifest.tag, config.policy.mode)
+                );
+                state.installed_tag = Some(running_tag.clone());
+                let _ = save_state_and_status(&config.paths.state_dir, &state);
+                return AgentExitCode::Ok;
+            }
+            _ => {
+                let _ = writeln!(
+                    err,
+                    "refusing apply: {}",
+                    decision.format_human(&verified.manifest.tag, config.policy.mode)
+                );
+                return AgentExitCode::Error;
+            }
+        }
+        let staged_rec = match stage_release_files(
+            &config.paths.state_dir,
+            &verified.manifest.tag,
+            &verified.manifest_raw,
+            &verified.signature_raw,
+            &verified.firmware,
+            &verified.computed_sha256,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = writeln!(err, "error staging release: {e}");
+                return AgentExitCode::Error;
+            }
+        };
+        state.staged = Some(staged_rec.clone());
+        state.phase = AgentPhase::Staged;
+        cleanup_old_images(&config.paths.state_dir, &state);
+        if let Err(e) = save_state_and_status(&config.paths.state_dir, &state) {
+            let _ = writeln!(err, "error persisting staged state: {e}");
             return AgentExitCode::Error;
         }
-    }
+        cached_board = Some(board);
+        staged_rec
+    };
 
     let staged_dir = staged
         .firmware_path
@@ -549,12 +691,15 @@ pub fn cmd_apply(
         }
     };
 
-    let board = match query_board_banner(runner, config) {
-        Ok(b) => b,
-        Err(e) => {
-            let _ = writeln!(err, "error querying board banner: {e}");
-            return AgentExitCode::Error;
-        }
+    let board = match cached_board {
+        Some(b) => b,
+        None => match query_board_banner(runner, config) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = writeln!(err, "error querying board banner: {e}");
+                return AgentExitCode::Error;
+            }
+        },
     };
 
     // Allow manual `apply` to proceed even if previous poll hit `Blocked`, after operator review.
@@ -572,7 +717,11 @@ pub fn cmd_apply(
     match decision {
         UpdateDecision::ProceedToUpdate => {}
         UpdateDecision::UpToDate { ref running_tag } => {
-            let _ = writeln!(out, "board already running {running_tag}");
+            let _ = writeln!(
+                out,
+                "{}",
+                decision.format_human(&verified.manifest.tag, config.policy.mode)
+            );
             state.staged = None;
             state.installed_tag = Some(running_tag.clone());
             if let Ok(lg) = store_last_good_image(
@@ -588,9 +737,46 @@ pub fn cmd_apply(
             let _ = save_state_and_status(&config.paths.state_dir, &state);
             return AgentExitCode::Ok;
         }
-        other => {
-            let _ = writeln!(err, "refusing apply: {other:?}");
+        _ => {
+            let _ = writeln!(
+                err,
+                "refusing apply: {}",
+                decision.format_human(&verified.manifest.tag, config.policy.mode)
+            );
             return AgentExitCode::Error;
+        }
+    }
+
+    let current_ver = format_current_board_version(&board, state.installed_tag.as_deref());
+    let programmer = config.resolve_flash_programmer();
+    let (serial_port, serial_baud) = config.resolve_serial_target();
+
+    let _ = writeln!(out, "Ready to flash firmware:");
+    let _ = writeln!(out, "  Current version: {current_ver}");
+    let _ = writeln!(out, "  Candidate tag:   {}", verified.manifest.tag);
+    let _ = writeln!(out, "  SHA-256:         {}", verified.computed_sha256);
+    let _ = writeln!(out, "  Programmer:      {programmer}");
+    let _ = writeln!(out, "  Serial port:     {serial_port} ({serial_baud} baud)");
+
+    if !opts.yes {
+        if !opts.is_interactive {
+            let _ = writeln!(
+                err,
+                "refusing to flash in a non-interactive context without --yes"
+            );
+            return AgentExitCode::Error;
+        }
+        let _ = write!(out, "Flash now? [y/N] ");
+        let _ = out.flush();
+        let mut answer = String::new();
+        if let Err(e) = input.read_line(&mut answer) {
+            let _ = writeln!(err, "error reading confirmation: {e}");
+            return AgentExitCode::Error;
+        }
+        let norm = answer.trim().to_ascii_lowercase();
+        if !matches!(norm.as_str(), "y" | "yes") {
+            let _ = writeln!(out, "cancelled: firmware was not flashed");
+            return AgentExitCode::Ok;
         }
     }
 
@@ -1089,8 +1275,23 @@ mod tests {
         // 3. Apply v0.2.0 -> banner query (v0.1.0) + flash (exit 0) -> installed v0.2.0
         runner.push_cli_ok(banner_json_release("v0.1.0"));
         runner.push_cli_ok("verified: v0.2.0 (Release)\n");
+        let mut empty_in = std::io::Cursor::new(Vec::<u8>::new());
         assert_eq!(
-            cmd_apply(&runner, &clock, &cfg, Some("v0.2.0"), &mut out, &mut err),
+            cmd_apply(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &ApplyOptions {
+                    tag_filter: Some("v0.2.0"),
+                    yes: true,
+                    is_interactive: false,
+                    github_token: None,
+                },
+                &mut empty_in,
+                &mut out,
+                &mut err
+            ),
             AgentExitCode::Ok
         );
         let st_after_020 = load_state(&cfg.paths.state_dir).unwrap();
@@ -1550,5 +1751,276 @@ mod tests {
         assert_eq!(st.failed_tags, vec!["v0.2.0".to_string()]);
         assert!(st.staged.is_none());
         assert_eq!(st.phase, AgentPhase::RolledBack);
+    }
+
+    fn seed_last_good_v010(cfg: &AgentConfig) {
+        let fw_010 = b"fw-0.1.0";
+        let lg = store_last_good_image(&cfg.paths.state_dir, "v0.1.0", fw_010, &sha256_hex(fw_010))
+            .unwrap();
+        save_state_and_status(
+            &cfg.paths.state_dir,
+            &AgentState {
+                installed_tag: Some("v0.1.0".to_string()),
+                last_good: Some(lg),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    fn stage_v020(cfg: &AgentConfig, kp: &KeyPair) -> Vec<u8> {
+        let fw = b"fw-v0.2.0".to_vec();
+        let (man, sig) = sign_release_bundle(kp, "v0.2.0", &fw);
+        let staged = stage_release_files(
+            &cfg.paths.state_dir,
+            "v0.2.0",
+            &man,
+            &sig,
+            &fw,
+            &sha256_hex(&fw),
+        )
+        .unwrap();
+        let mut st = load_state(&cfg.paths.state_dir).unwrap();
+        st.staged = Some(staged);
+        st.phase = AgentPhase::Staged;
+        save_state_and_status(&cfg.paths.state_dir, &st).unwrap();
+        fw
+    }
+
+    #[test]
+    fn apply_nothing_staged_polls_verifies_stages_prompts_and_flashes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut cfg, kp) = setup_agent_env(tmp.path());
+        cfg.gate.command = vec!["gate-check".to_string()];
+        seed_last_good_v010(&cfg);
+
+        // Even with a stale ETag from an earlier `check`, `apply` must poll cleanly.
+        let mut st = load_state(&cfg.paths.state_dir).unwrap();
+        st.etag = Some("etag-from-check".to_string());
+        save_state_and_status(&cfg.paths.state_dir, &st).unwrap();
+
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let fw = b"fw-v0.2.0-self-contained".to_vec();
+        let expected_sha = sha256_hex(&fw);
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.2.0", &fw, "etag-apply");
+
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        runner.push_gate_exit(0);
+        runner.push_cli_ok("verified: v0.2.0 (Release)\n");
+
+        let mut input = std::io::Cursor::new(b"y\n".to_vec());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            cmd_apply(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &ApplyOptions {
+                    tag_filter: None,
+                    yes: false,
+                    is_interactive: true,
+                    github_token: None,
+                },
+                &mut input,
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+
+        let stdout = String::from_utf8(out).unwrap();
+        assert!(stdout.contains("Current version: v0.1.0"));
+        assert!(stdout.contains("Candidate tag:   v0.2.0"));
+        assert!(stdout.contains(&expected_sha));
+        assert!(stdout.contains("Programmer:      st-flash"));
+        assert!(stdout.contains("Serial port:     /dev/serial0 (115200 baud)"));
+        assert!(stdout.contains("Flash now? [y/N] "));
+        assert!(stdout.contains("installed: v0.2.0"));
+        assert_eq!(runner.gate_calls.borrow().len(), 1);
+        assert_eq!(http.recorded_requests.borrow().len(), 4);
+
+        let after = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(after.installed_tag.as_deref(), Some("v0.2.0"));
+        assert!(after.staged.is_none());
+    }
+
+    #[test]
+    fn apply_already_staged_does_not_poll_and_honors_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut cfg, kp) = setup_agent_env(tmp.path());
+        cfg.gate.command = vec!["gate-check".to_string()];
+        seed_last_good_v010(&cfg);
+        stage_v020(&cfg, &kp);
+
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        runner.push_gate_exit(1);
+
+        let mut input = std::io::Cursor::new(b"yes\n".to_vec());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            cmd_apply(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &ApplyOptions {
+                    tag_filter: None,
+                    yes: false,
+                    is_interactive: true,
+                    github_token: None,
+                },
+                &mut input,
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::Error
+        );
+        assert!(http.recorded_requests.borrow().is_empty());
+        assert!(String::from_utf8(err).unwrap().contains("deferred by gate"));
+        assert_eq!(runner.gate_calls.borrow().len(), 1);
+        assert_eq!(runner.cli_calls.borrow().len(), 1); // only banner, NO flash
+    }
+
+    #[test]
+    fn apply_declined_aborts_without_flashing_and_keeps_staged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        stage_v020(&cfg, &kp);
+
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+
+        let mut input = std::io::Cursor::new(b"n\n".to_vec());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            cmd_apply(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &ApplyOptions {
+                    tag_filter: None,
+                    yes: false,
+                    is_interactive: true,
+                    github_token: None,
+                },
+                &mut input,
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let stdout = String::from_utf8(out).unwrap();
+        assert!(stdout.contains("Flash now? [y/N] "));
+        assert!(stdout.contains("cancelled: firmware was not flashed"));
+        assert_eq!(runner.cli_calls.borrow().len(), 1); // banner only
+        assert_eq!(
+            load_state(&cfg.paths.state_dir)
+                .unwrap()
+                .staged
+                .unwrap()
+                .tag,
+            "v0.2.0"
+        );
+    }
+
+    #[test]
+    fn apply_yes_skips_prompt_even_when_non_interactive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        stage_v020(&cfg, &kp);
+
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        runner.push_cli_ok("verified: v0.2.0 (Release)\n");
+
+        let mut input = std::io::Cursor::new(Vec::<u8>::new());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            cmd_apply(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &ApplyOptions {
+                    tag_filter: None,
+                    yes: true,
+                    is_interactive: false,
+                    github_token: None,
+                },
+                &mut input,
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let stdout = String::from_utf8(out).unwrap();
+        assert!(!stdout.contains("Flash now? [y/N]"));
+        assert!(stdout.contains("installed: v0.2.0"));
+        assert_eq!(runner.cli_calls.borrow().len(), 2); // banner + flash
+    }
+
+    #[test]
+    fn apply_non_interactive_without_yes_refuses_and_keeps_staged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        stage_v020(&cfg, &kp);
+
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+
+        let mut input = std::io::Cursor::new(b"y\n".to_vec());
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(
+            cmd_apply(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &ApplyOptions {
+                    tag_filter: None,
+                    yes: false,
+                    is_interactive: false,
+                    github_token: None,
+                },
+                &mut input,
+                &mut out,
+                &mut err
+            ),
+            AgentExitCode::Error
+        );
+        let stderr = String::from_utf8(err).unwrap();
+        assert!(stderr.contains("non-interactive"));
+        assert!(stderr.contains("--yes"));
+        assert_eq!(runner.cli_calls.borrow().len(), 1); // banner only
+        assert_eq!(
+            load_state(&cfg.paths.state_dir)
+                .unwrap()
+                .staged
+                .unwrap()
+                .tag,
+            "v0.2.0"
+        );
     }
 }

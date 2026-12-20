@@ -2,10 +2,10 @@ use clap::{Parser, Subcommand};
 use stakhal_agent::config::{github_token_from_env, AgentConfig, DEFAULT_CONFIG_PATH};
 use stakhal_agent::engine::{
     cmd_adopt, cmd_apply, cmd_check, cmd_clear_failed, cmd_status, cmd_verify_release, run_daemon,
-    AdoptRequest, AgentExitCode, DaemonOptions,
+    AdoptRequest, AgentExitCode, ApplyOptions, DaemonOptions,
 };
 use stakhal_agent::traits::{ProcessCliRunner, SystemClock, UreqHttpTransport};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -31,11 +31,14 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Install a previously staged candidate release (manual mode).
+    /// Install a staged release (or poll, verify, and stage the latest if none is staged).
     Apply {
-        /// Optional strict release tag expected in staging (for example `v0.2.0`).
+        /// Optional strict release tag expected (for example `v0.2.0`).
         #[arg(long)]
         tag: Option<String>,
+        /// Skip the interactive confirmation prompt and flash immediately.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Seed last-good with a verified firmware binary confirmed against the connected board.
     Adopt {
@@ -117,14 +120,26 @@ fn main() -> ExitCode {
             &mut stdout,
             &mut stderr,
         ),
-        Commands::Apply { tag } => cmd_apply(
-            &runner,
-            &clock,
-            &cfg,
-            tag.as_deref(),
-            &mut stdout,
-            &mut stderr,
-        ),
+        Commands::Apply { tag, yes } => {
+            let stdin = io::stdin();
+            let is_interactive = stdin.is_terminal();
+            let mut stdin_lock = stdin.lock();
+            cmd_apply(
+                &transport,
+                &runner,
+                &clock,
+                &cfg,
+                &ApplyOptions {
+                    tag_filter: tag.as_deref(),
+                    yes,
+                    is_interactive,
+                    github_token: token.as_deref(),
+                },
+                &mut stdin_lock,
+                &mut stdout,
+                &mut stderr,
+            )
+        }
         Commands::Adopt {
             artifact,
             tag,
