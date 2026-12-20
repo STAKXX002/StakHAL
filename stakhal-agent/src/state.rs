@@ -55,12 +55,29 @@ pub struct AttemptRecord {
     pub time: String,
 }
 
+/// Cached metadata for the best release candidate seen on the last 200 poll.
+/// Stored together with `etag` so a subsequent `304 Not Modified` can still stage
+/// or install a verified candidate that was not yet acted upon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedCandidate {
+    pub tag: String,
+    pub verified: bool,
+    pub manifest_url: String,
+    pub signature_url: String,
+    pub firmware_url: String,
+    pub firmware_asset_size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_decision: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentState {
     pub installed_tag: Option<String>,
     pub last_good: Option<LastGoodRecord>,
     pub staged: Option<StagedRecord>,
     pub etag: Option<String>,
+    #[serde(default)]
+    pub cached_candidate: Option<CachedCandidate>,
     pub failed_tags: Vec<String>,
     pub blocked_count: u32,
     pub last_attempt: Option<AttemptRecord>,

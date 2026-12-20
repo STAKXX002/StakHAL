@@ -2,11 +2,12 @@ use crate::config::{AgentConfig, PolicyMode, MAX_MANIFEST_BYTES, MAX_SIGNATURE_B
 use crate::decision::{decide_update, query_board_banner, BoardBannerStatus, UpdateDecision};
 use crate::install::{install_staged_release, InstallError, InstallOutcome};
 use crate::release::{
-    poll_latest_release, PollReleasesOutcome, ASSET_FIRMWARE, ASSET_MANIFEST, ASSET_SIGNATURE,
+    poll_latest_release, PollReleasesOutcome, SelectedRelease, ASSET_FIRMWARE, ASSET_MANIFEST,
+    ASSET_SIGNATURE,
 };
 use crate::state::{
     cleanup_old_images, load_state, save_state_and_status, stage_release_files,
-    store_last_good_image, AgentPhase, AgentStatus, AttemptRecord,
+    store_last_good_image, AgentPhase, AgentStatus, AttemptRecord, CachedCandidate,
 };
 use crate::traits::{validate_release_tag, CliRunner, Clock, HttpTransport};
 use crate::verify::{
@@ -363,7 +364,7 @@ pub fn cmd_check(
             return AgentExitCode::Error;
         }
     };
-    let mut state = match load_state(&config.paths.state_dir) {
+    let state = match load_state(&config.paths.state_dir) {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
@@ -371,12 +372,8 @@ pub fn cmd_check(
         }
     };
 
-    let poll = match poll_latest_release(
-        transport,
-        &config.source,
-        state.etag.as_deref(),
-        github_token,
-    ) {
+    // `check` is read-only and must NOT overwrite the ETag or cached candidate used by `run`.
+    let poll = match poll_latest_release(transport, &config.source, None, github_token) {
         Ok(p) => p,
         Err(e) => {
             let _ = writeln!(err, "error polling releases: {e}");
@@ -395,30 +392,21 @@ pub fn cmd_check(
             }
             return AgentExitCode::Ok;
         }
-        PollReleasesOutcome::Selected { release, etag } => {
-            if etag != state.etag {
-                state.etag = etag;
-                if let Err(e) = save_state_and_status(&config.paths.state_dir, &state) {
-                    let _ = writeln!(err, "error persisting etag cache: {e}");
-                    return AgentExitCode::Error;
-                }
-            }
-            match release {
-                Some(r) => r,
-                None => {
-                    if json {
-                        if let Ok(text) =
-                            serde_json::to_string_pretty(&CheckOutcome::NoEligibleReleases)
-                        {
-                            let _ = writeln!(out, "{text}");
-                        }
-                    } else {
-                        let _ = writeln!(out, "no eligible releases found");
+        PollReleasesOutcome::Selected { release, .. } => match release {
+            Some(r) => r,
+            None => {
+                if json {
+                    if let Ok(text) =
+                        serde_json::to_string_pretty(&CheckOutcome::NoEligibleReleases)
+                    {
+                        let _ = writeln!(out, "{text}");
                     }
-                    return AgentExitCode::Ok;
+                } else {
+                    let _ = writeln!(out, "no eligible releases found");
                 }
+                return AgentExitCode::Ok;
             }
-        }
+        },
     };
 
     let verified = match download_and_verify_release(
@@ -900,22 +888,50 @@ pub fn daemon_tick(
         }
     };
 
-    let selected_opt = match poll {
-        PollReleasesOutcome::NotModified { .. } => None,
-        PollReleasesOutcome::Selected { release, etag } => {
-            if etag != state.etag {
-                state.etag = etag;
-                let _ = save_state_and_status(&config.paths.state_dir, &state);
-            }
-            release
+    let (selected_opt, response_etag, from_304) = match poll {
+        PollReleasesOutcome::NotModified { .. } => {
+            let reused = state.cached_candidate.as_ref().and_then(|c| {
+                if !c.verified {
+                    return None;
+                }
+                let ver = Version::parse(c.tag.strip_prefix('v')?).ok()?;
+                Some(SelectedRelease {
+                    tag: c.tag.clone(),
+                    version: ver,
+                    manifest_url: c.manifest_url.clone(),
+                    signature_url: c.signature_url.clone(),
+                    firmware_url: c.firmware_url.clone(),
+                    firmware_asset_size: c.firmware_asset_size,
+                })
+            });
+            (reused, state.etag.clone(), true)
         }
+        PollReleasesOutcome::Selected { release, etag } => (release, etag, false),
     };
 
-    if let Some(selected) = selected_opt {
+    if !from_304 && selected_opt.is_none() {
+        // 200 OK with no eligible releases: safe to store ETag and clear any cached candidate.
+        state.etag = response_etag;
+        state.cached_candidate = None;
+        let _ = save_state_and_status(&config.paths.state_dir, &state);
+    } else if let Some(selected) = selected_opt {
         let already_staged = state.staged.as_ref().is_some_and(|s| s.tag == selected.tag)
             && !state.failed_tags.contains(&selected.tag);
 
-        if !already_staged && !state.failed_tags.contains(&selected.tag) {
+        if already_staged && !from_304 {
+            // 200 OK confirmed the already-staged release is still the best candidate.
+            state.etag = response_etag;
+            state.cached_candidate = Some(CachedCandidate {
+                tag: selected.tag.clone(),
+                verified: true,
+                manifest_url: selected.manifest_url.clone(),
+                signature_url: selected.signature_url.clone(),
+                firmware_url: selected.firmware_url.clone(),
+                firmware_asset_size: selected.firmware_asset_size,
+                last_decision: Some("staged".to_string()),
+            });
+            let _ = save_state_and_status(&config.paths.state_dir, &state);
+        } else if !already_staged && !state.failed_tags.contains(&selected.tag) {
             match download_and_verify_release(
                 transport,
                 &config.source,
@@ -925,9 +941,26 @@ pub fn daemon_tick(
                 github_token,
             ) {
                 Ok(verified) => {
+                    // Persist ETag + verified best candidate only AFTER verification succeeds.
+                    if !from_304 {
+                        state.etag = response_etag;
+                    }
+                    let mut cached = CachedCandidate {
+                        tag: selected.tag.clone(),
+                        verified: true,
+                        manifest_url: selected.manifest_url.clone(),
+                        signature_url: selected.signature_url.clone(),
+                        firmware_url: selected.firmware_url.clone(),
+                        firmware_asset_size: selected.firmware_asset_size,
+                        last_decision: None,
+                    };
+
                     let board = match query_board_banner(runner, config) {
                         Ok(b) => b,
                         Err(e) => {
+                            cached.last_decision = Some(format!("banner_query_error: {e}"));
+                            state.cached_candidate = Some(cached);
+                            let _ = save_state_and_status(&config.paths.state_dir, &state);
                             let _ = writeln!(err, "error querying board banner: {e}");
                             return Ok(false);
                         }
@@ -939,6 +972,9 @@ pub fn daemon_tick(
                         &config.policy,
                         &state,
                     );
+                    cached.last_decision =
+                        Some(decision.format_human(&verified.manifest.tag, config.policy.mode));
+                    state.cached_candidate = Some(cached);
                     match decision {
                         UpdateDecision::ProceedToUpdate => {
                             match stage_release_files(
@@ -956,6 +992,7 @@ pub fn daemon_tick(
                                     let _ = save_state_and_status(&config.paths.state_dir, &state);
                                 }
                                 Err(e) => {
+                                    let _ = save_state_and_status(&config.paths.state_dir, &state);
                                     let _ = writeln!(err, "failed staging release: {e}");
                                     return Ok(false);
                                 }
@@ -977,10 +1014,12 @@ pub fn daemon_tick(
                             return Ok(false);
                         }
                         other => {
+                            let _ = save_state_and_status(&config.paths.state_dir, &state);
                             let _ = writeln!(
                                 err,
-                                "release {} not applied: {other:?}",
-                                verified.manifest.tag
+                                "release {} not applied: {}",
+                                verified.manifest.tag,
+                                other.format_human(&verified.manifest.tag, config.policy.mode)
                             );
                         }
                     }
@@ -996,9 +1035,22 @@ pub fn daemon_tick(
                     return Err(wait);
                 }
                 Err(e) => {
+                    // Verification failed: deliberately do NOT store the new ETag.
                     let _ = writeln!(err, "rejected release {}: {e}", selected.tag);
                 }
             }
+        } else if !from_304 && state.failed_tags.contains(&selected.tag) {
+            state.etag = response_etag;
+            state.cached_candidate = Some(CachedCandidate {
+                tag: selected.tag.clone(),
+                verified: true,
+                manifest_url: selected.manifest_url.clone(),
+                signature_url: selected.signature_url.clone(),
+                firmware_url: selected.firmware_url.clone(),
+                firmware_asset_size: selected.firmware_asset_size,
+                last_decision: Some("skipped_failed_tag".to_string()),
+            });
+            let _ = save_state_and_status(&config.paths.state_dir, &state);
         }
     }
 
@@ -1330,7 +1382,7 @@ mod tests {
     }
 
     #[test]
-    fn check_changes_nothing_except_etag_cache() {
+    fn check_does_not_modify_state_or_etag() {
         let tmp = tempfile::tempdir().unwrap();
         let (cfg, kp) = setup_agent_env(tmp.path());
         let http = FakeHttpTransport::new();
@@ -1347,10 +1399,308 @@ mod tests {
             AgentExitCode::Ok
         );
         let st = load_state(&cfg.paths.state_dir).unwrap();
-        assert_eq!(st.etag.as_deref(), Some("etag-check"));
+        assert!(st.etag.is_none(), "check must NOT overwrite run's ETag");
+        assert!(st.cached_candidate.is_none());
         assert!(st.staged.is_none());
         assert!(st.installed_tag.is_none());
         assert_eq!(st.phase, AgentPhase::Idle);
+    }
+
+    #[test]
+    fn not_modified_304_with_known_unstaged_candidate_still_stages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut net_errors = 0;
+        let mut err = Vec::new();
+
+        // Tick 1: 200 OK with v0.2.0, verification passes, but board is unresponsive -> not staged.
+        let fw = b"fw-0.2.0".to_vec();
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.2.0", &fw, "etag-2");
+        runner.push_cli_exit(
+            4,
+            r#"{"event":"error","exit_code":4,"message":"timeout"}"#,
+            "",
+        );
+
+        assert_eq!(
+            daemon_tick(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                None,
+                &mut net_errors,
+                &mut err
+            ),
+            Ok(false)
+        );
+        let st1 = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st1.etag.as_deref(), Some("etag-2"));
+        assert_eq!(st1.cached_candidate.as_ref().unwrap().tag, "v0.2.0");
+        assert!(st1.cached_candidate.as_ref().unwrap().verified);
+        assert!(st1.staged.is_none());
+
+        // Tick 2: 304 Not Modified, board now responds v0.1.0 -> must reuse cached candidate & stage.
+        let (man, sig) = sign_release_bundle(&kp, "v0.2.0", &fw);
+        http.push_response(
+            releases_api_url(&cfg.source.repo),
+            Ok(FakeHttpEntry::not_modified("etag-2")),
+        );
+        http.push_ok(
+            format!(
+                "https://github.com/{}/v0.2.0/manifest.json.minisig",
+                cfg.source.repo
+            ),
+            sig,
+        );
+        http.push_ok(
+            format!(
+                "https://github.com/{}/v0.2.0/manifest.json",
+                cfg.source.repo
+            ),
+            man,
+        );
+        http.push_ok(
+            format!("https://github.com/{}/v0.2.0/firmware.bin", cfg.source.repo),
+            fw,
+        );
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+
+        assert_eq!(
+            daemon_tick(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                None,
+                &mut net_errors,
+                &mut err
+            ),
+            Ok(false)
+        );
+        let st2 = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st2.phase, AgentPhase::Staged);
+        assert_eq!(st2.staged.as_ref().unwrap().tag, "v0.2.0");
+    }
+
+    #[test]
+    fn check_followed_by_run_still_stages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        let fw = b"fw-0.2.0".to_vec();
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.2.0", &fw, "etag-chk");
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+
+        assert_eq!(
+            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        assert!(load_state(&cfg.paths.state_dir).unwrap().etag.is_none());
+
+        // `run` next still sends no stale ETag and stages v0.2.0.
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.2.0", &fw, "etag-run");
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        let stop = AtomicBool::new(false);
+        assert_eq!(
+            run_daemon(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                &DaemonOptions {
+                    github_token: None,
+                    stop: &stop,
+                    max_ticks: Some(1),
+                },
+                &mut err
+            ),
+            AgentExitCode::Ok
+        );
+        let st = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st.phase, AgentPhase::Staged);
+        assert_eq!(st.staged.as_ref().unwrap().tag, "v0.2.0");
+        assert_eq!(st.etag.as_deref(), Some("etag-run"));
+    }
+
+    #[test]
+    fn response_200_after_list_changed_replaces_stored_candidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut net_errors = 0;
+        let mut err = Vec::new();
+
+        // First 200: v0.2.0 (deferred because board unresponsive).
+        publish_to_fake_http(
+            &http,
+            &cfg.source.repo,
+            &kp,
+            "v0.2.0",
+            b"fw-0.2.0",
+            "etag-a",
+        );
+        runner.push_cli_exit(
+            4,
+            r#"{"event":"error","exit_code":4,"message":"timeout"}"#,
+            "",
+        );
+        assert_eq!(
+            daemon_tick(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                None,
+                &mut net_errors,
+                &mut err
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            load_state(&cfg.paths.state_dir)
+                .unwrap()
+                .cached_candidate
+                .unwrap()
+                .tag,
+            "v0.2.0"
+        );
+
+        // Second 200: v0.3.0 appears -> replaces stored candidate & ETag and stages v0.3.0.
+        publish_to_fake_http(
+            &http,
+            &cfg.source.repo,
+            &kp,
+            "v0.3.0",
+            b"fw-0.3.0",
+            "etag-b",
+        );
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        assert_eq!(
+            daemon_tick(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                None,
+                &mut net_errors,
+                &mut err
+            ),
+            Ok(false)
+        );
+        let st = load_state(&cfg.paths.state_dir).unwrap();
+        assert_eq!(st.etag.as_deref(), Some("etag-b"));
+        assert_eq!(st.cached_candidate.as_ref().unwrap().tag, "v0.3.0");
+        assert_eq!(st.staged.as_ref().unwrap().tag, "v0.3.0");
+    }
+
+    #[test]
+    fn failed_verification_does_not_store_etag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        seed_last_good_v010(&cfg);
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let clock = FakeClock::default();
+        let mut net_errors = 0;
+        let mut err = Vec::new();
+
+        // Publish v0.2.0 with tampered firmware bytes.
+        let fw = b"fw-0.2.0".to_vec();
+        let (man, sig) = sign_release_bundle(&kp, "v0.2.0", &fw);
+        let mut tampered_fw = fw.clone();
+        tampered_fw[0] ^= 0xFF;
+        let rel = GitHubRelease {
+            tag_name: "v0.2.0".to_string(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                GitHubAsset {
+                    name: ASSET_MANIFEST.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/{}/v0.2.0/manifest.json",
+                        cfg.source.repo
+                    ),
+                    size: man.len() as u64,
+                },
+                GitHubAsset {
+                    name: ASSET_SIGNATURE.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/{}/v0.2.0/manifest.json.minisig",
+                        cfg.source.repo
+                    ),
+                    size: sig.len() as u64,
+                },
+                GitHubAsset {
+                    name: ASSET_FIRMWARE.to_string(),
+                    browser_download_url: format!(
+                        "https://github.com/{}/v0.2.0/firmware.bin",
+                        cfg.source.repo
+                    ),
+                    size: tampered_fw.len() as u64,
+                },
+            ],
+        };
+        http.push_response(
+            releases_api_url(&cfg.source.repo),
+            Ok(FakeHttpEntry {
+                status: 200,
+                etag: Some("etag-bad".to_string()),
+                location: None,
+                body: serde_json::to_vec(&vec![rel]).unwrap(),
+            }),
+        );
+        http.push_ok(
+            format!(
+                "https://github.com/{}/v0.2.0/manifest.json.minisig",
+                cfg.source.repo
+            ),
+            sig,
+        );
+        http.push_ok(
+            format!(
+                "https://github.com/{}/v0.2.0/manifest.json",
+                cfg.source.repo
+            ),
+            man,
+        );
+        http.push_ok(
+            format!("https://github.com/{}/v0.2.0/firmware.bin", cfg.source.repo),
+            tampered_fw,
+        );
+
+        assert_eq!(
+            daemon_tick(
+                &http,
+                &runner,
+                &clock,
+                &cfg,
+                None,
+                &mut net_errors,
+                &mut err
+            ),
+            Ok(false)
+        );
+        let st = load_state(&cfg.paths.state_dir).unwrap();
+        assert!(
+            st.etag.is_none(),
+            "failed verification must NOT store the new ETag"
+        );
+        assert!(st.cached_candidate.is_none());
+        assert!(st.staged.is_none());
     }
 
     #[test]
