@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 562" width="680" height="562" font-family="system-ui, sans-serif">
+  <!-- Opaque white background -->
+  <rect x="0" y="0" width="680" height="562" fill="#ffffff"/>
+
+  <!-- Outer container -->
+  <rect x="30" y="18" width="620" height="506" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="46" y="38" font-size="12" fill="#0f766e">Decision tree for a newly found release (runs on Pi)</text>
+
+  <!-- Row 1: Verified build -->
+  <rect x="96" y="54" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="158" y="78" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Verified build</text>
+  <text x="158" y="96" text-anchor="middle" font-size="12" fill="#5f6368">sig + sha256 ok</text>
+
+  <line x1="158" y1="110" x2="158" y2="123" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="153,122 158,130 163,122" fill="#0f766e"/>
+
+  <!-- Row 2: Newer version? -->
+  <rect x="96" y="130" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="158" y="154" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Newer version?</text>
+  <text x="158" y="172" text-anchor="middle" font-size="12" fill="#5f6368">vs board BUILD</text>
+
+  <line x1="220" y1="158" x2="301" y2="158" stroke="#5f6368" stroke-width="1.4"/>
+  <polygon points="300,153 308,158 300,163" fill="#5f6368"/>
+  <text x="260" y="150" text-anchor="middle" font-size="12" fill="#5f6368">No</text>
+
+  <rect x="308" y="130" width="124" height="56" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="370" y="154" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">Stop</text>
+  <text x="370" y="172" text-anchor="middle" font-size="12" fill="#5f6368">up to date</text>
+
+  <line x1="158" y1="186" x2="158" y2="199" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="153,198 158,206 163,198" fill="#0f766e"/>
+  <text x="174" y="200" font-size="12" fill="#0f766e">Yes</text>
+
+  <!-- Row 3: Release build? -->
+  <rect x="96" y="206" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="158" y="230" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Release build?</text>
+  <text x="158" y="248" text-anchor="middle" font-size="12" fill="#5f6368">not dev / dirty</text>
+
+  <line x1="220" y1="234" x2="301" y2="234" stroke="#d9534f" stroke-width="1.4"/>
+  <polygon points="300,229 308,234 300,239" fill="#d9534f"/>
+  <text x="260" y="226" text-anchor="middle" font-size="12" fill="#7f1d1d">No</text>
+
+  <rect x="308" y="206" width="124" height="56" rx="8" fill="#fdecea" stroke="#d9534f" stroke-width="1.2"/>
+  <text x="370" y="230" text-anchor="middle" font-size="14" font-weight="500" fill="#7f1d1d">Refuse</text>
+  <text x="370" y="248" text-anchor="middle" font-size="12" fill="#5f6368">protects dev</text>
+
+  <line x1="158" y1="262" x2="158" y2="275" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="153,274 158,282 163,274" fill="#0f766e"/>
+  <text x="174" y="276" font-size="12" fill="#0f766e">Yes</text>
+
+  <!-- Row 4: Last good ok? -->
+  <rect x="96" y="282" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="158" y="306" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Last good ok?</text>
+  <text x="158" y="324" text-anchor="middle" font-size="12" fill="#5f6368">rollback saved</text>
+
+  <line x1="220" y1="310" x2="301" y2="310" stroke="#d9534f" stroke-width="1.4"/>
+  <polygon points="300,305 308,310 300,315" fill="#d9534f"/>
+  <text x="260" y="302" text-anchor="middle" font-size="12" fill="#7f1d1d">No</text>
+
+  <rect x="308" y="282" width="124" height="56" rx="8" fill="#fdecea" stroke="#d9534f" stroke-width="1.2"/>
+  <text x="370" y="306" text-anchor="middle" font-size="14" font-weight="500" fill="#7f1d1d">Refuse</text>
+  <text x="370" y="324" text-anchor="middle" font-size="12" fill="#5f6368">run adopt first</text>
+
+  <line x1="158" y1="338" x2="158" y2="351" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="153,350 158,358 163,350" fill="#0f766e"/>
+  <text x="174" y="352" font-size="12" fill="#0f766e">Yes</text>
+
+  <!-- Row 5: Gate passes? -->
+  <rect x="96" y="358" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="158" y="382" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Gate passes?</text>
+  <text x="158" y="400" text-anchor="middle" font-size="12" fill="#5f6368">safe to update</text>
+
+  <line x1="220" y1="386" x2="301" y2="386" stroke="#5f6368" stroke-width="1.4"/>
+  <polygon points="300,381 308,386 300,391" fill="#5f6368"/>
+  <text x="260" y="378" text-anchor="middle" font-size="12" fill="#5f6368">No</text>
+
+  <rect x="308" y="358" width="124" height="56" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="370" y="382" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">Defer</text>
+  <text x="370" y="400" text-anchor="middle" font-size="12" fill="#5f6368">retry later</text>
+
+  <line x1="158" y1="414" x2="158" y2="427" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="153,426 158,434 163,426" fill="#0f766e"/>
+  <text x="174" y="428" font-size="12" fill="#0f766e">Yes</text>
+
+  <!-- Row 6: Policy mode? -->
+  <rect x="96" y="434" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="158" y="458" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Policy mode?</text>
+  <text x="158" y="476" text-anchor="middle" font-size="12" fill="#5f6368">manual or auto</text>
+
+  <!-- Manual arrow -->
+  <line x1="220" y1="462" x2="301" y2="462" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="300,457 308,462 300,467" fill="#0f766e"/>
+  <text x="260" y="454" text-anchor="middle" font-size="12" fill="#0f766e">Manual</text>
+
+  <rect x="308" y="434" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="370" y="458" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Stage</text>
+  <text x="370" y="476" text-anchor="middle" font-size="12" fill="#5f6368">wait for apply</text>
+
+  <!-- Auto arrow underneath -->
+  <polyline points="158,490 158,508 548,508 548,497" fill="none" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="543,498 548,490 553,498" fill="#0f766e"/>
+  <text x="370" y="504" text-anchor="middle" font-size="12" fill="#0f766e">Auto</text>
+
+  <rect x="486" y="434" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <text x="548" y="458" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Flash now</text>
+  <text x="548" y="476" text-anchor="middle" font-size="12" fill="#5f6368">unverified</text>
+
+  <!-- Side note for failed tags / unresponsive -->
+  <rect x="486" y="130" width="124" height="56" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="548" y="154" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">Failed tag</text>
+  <text x="548" y="172" text-anchor="middle" font-size="12" fill="#5f6368">never retried</text>
+
+  <rect x="486" y="206" width="124" height="56" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="548" y="230" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">No response</text>
+  <text x="548" y="248" text-anchor="middle" font-size="12" fill="#5f6368">deferred later</text>
+
+  <rect x="486" y="282" width="124" height="56" rx="8" fill="#fdecea" stroke="#d9534f" stroke-width="1.2"/>
+  <text x="548" y="306" text-anchor="middle" font-size="14" font-weight="500" fill="#7f1d1d">Bad signature</text>
+  <text x="548" y="324" text-anchor="middle" font-size="12" fill="#5f6368">ETag not saved</text>
+
+  <text x="548" y="116" text-anchor="middle" font-size="12" fill="#5f6368">Other early exits</text>
+
+  <!-- Legend -->
+  <rect x="30" y="538" width="14" height="10" rx="2" fill="#e6f7f5" stroke="#0f766e" stroke-width="1"/>
+  <text x="50" y="547" font-size="12" fill="#5f6368">Check / stage</text>
+  <rect x="148" y="538" width="14" height="10" rx="2" fill="#fdecea" stroke="#d9534f" stroke-width="1"/>
+  <text x="168" y="547" font-size="12" fill="#5f6368">Refused / rejected</text>
+  <rect x="292" y="538" width="14" height="10" rx="2" fill="#f1f3f4" stroke="#8c9196" stroke-width="1"/>
+  <text x="312" y="547" font-size="12" fill="#5f6368">Stop / defer</text>
+  <rect x="404" y="538" width="14" height="10" rx="2" fill="#ffffff" stroke="#0f766e" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="424" y="547" font-size="12" fill="#5f6368">Dashed: unverified on hardware</text>
+</svg>
