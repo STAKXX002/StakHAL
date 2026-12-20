@@ -1,4 +1,4 @@
-use crate::config::{AgentConfig, PolicyConfig};
+use crate::config::{AgentConfig, PolicyConfig, PolicyMode};
 use crate::state::{AgentPhase, AgentState};
 use crate::traits::{is_strict_release_tag, CliExecResult, CliRunner};
 use semver::Version;
@@ -42,6 +42,63 @@ pub enum UpdateDecision {
         blocked_count: u32,
     },
     TerminalFailed,
+}
+
+impl UpdateDecision {
+    /// Format a decision as a concise, human-readable message for operators.
+    pub fn format_human(&self, candidate_tag: &str, mode: PolicyMode) -> String {
+        match self {
+            UpdateDecision::ProceedToUpdate => match mode {
+                PolicyMode::Manual => format!(
+                    "{candidate_tag} is available and verified (signature, sha256, mcu, preset). Mode is manual: run `stakhal-agent apply`"
+                ),
+                PolicyMode::Auto => format!(
+                    "{candidate_tag} is available and verified (signature, sha256, mcu, preset). Mode is auto: the daemon will install it"
+                ),
+            },
+            UpdateDecision::UpToDate { running_tag } => {
+                format!("up to date: the board runs {running_tag}")
+            }
+            UpdateDecision::RefuseDowngrade {
+                running_tag,
+                candidate_tag,
+            } => format!(
+                "refused: {candidate_tag} is older than running {running_tag} (allow_downgrade is off)"
+            ),
+            UpdateDecision::RefuseNonRelease { kind_label, value } => {
+                let kind_desc = match kind_label.as_str() {
+                    "Dev" => "a development build",
+                    "Dirty" => "a dirty build",
+                    _ => "an unrecognized build",
+                };
+                if value.is_empty() {
+                    format!("refused: the board runs {kind_desc} (replace_dev_builds is off)")
+                } else {
+                    format!(
+                        "refused: the board runs {kind_desc} [{value}] (replace_dev_builds is off)"
+                    )
+                }
+            }
+            UpdateDecision::DeferUnresponsive { reason } => {
+                format!("deferred: the board did not respond ({reason})")
+            }
+            UpdateDecision::DeferCliError { reason } => {
+                format!("deferred: could not query the board ({reason})")
+            }
+            UpdateDecision::RefuseMissingLastGood => {
+                "refused: no last-good image is recorded for rollback (require_last_good is on; run `stakhal-agent adopt` first)".to_string()
+            }
+            UpdateDecision::SkipFailedTag { tag } => format!(
+                "skipped: {tag} previously failed and will not be retried automatically (run `stakhal-agent clear-failed {tag}` to reset)"
+            ),
+            UpdateDecision::BlockedUntilIntervention { blocked_count } => format!(
+                "blocked: stopped after {blocked_count} failed attempts; run `stakhal-agent apply` or `stakhal-agent clear-failed` after investigating"
+            ),
+            UpdateDecision::TerminalFailed => {
+                "failed: terminal rollback failure; manual recovery required (inspect the board and run `stakhal-agent adopt`)".to_string()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -383,5 +440,113 @@ mod tests {
             ),
             UpdateDecision::SkipFailedTag { .. }
         ));
+    }
+
+    #[test]
+    fn formats_every_decision_outcome_human_readably() {
+        let cases = [
+            (
+                UpdateDecision::ProceedToUpdate,
+                PolicyMode::Manual,
+                "v0.1.1 is available and verified (signature, sha256, mcu, preset). Mode is manual: run `stakhal-agent apply`",
+            ),
+            (
+                UpdateDecision::ProceedToUpdate,
+                PolicyMode::Auto,
+                "v0.1.1 is available and verified (signature, sha256, mcu, preset). Mode is auto: the daemon will install it",
+            ),
+            (
+                UpdateDecision::UpToDate {
+                    running_tag: "v0.1.0".to_string(),
+                },
+                PolicyMode::Manual,
+                "up to date: the board runs v0.1.0",
+            ),
+            (
+                UpdateDecision::RefuseDowngrade {
+                    running_tag: "v0.2.0".to_string(),
+                    candidate_tag: "v0.1.1".to_string(),
+                },
+                PolicyMode::Manual,
+                "refused: v0.1.1 is older than running v0.2.0 (allow_downgrade is off)",
+            ),
+            (
+                UpdateDecision::RefuseNonRelease {
+                    kind_label: "Dev".to_string(),
+                    value: String::new(),
+                },
+                PolicyMode::Manual,
+                "refused: the board runs a development build (replace_dev_builds is off)",
+            ),
+            (
+                UpdateDecision::RefuseNonRelease {
+                    kind_label: "Dev".to_string(),
+                    value: "deadbeef".to_string(),
+                },
+                PolicyMode::Manual,
+                "refused: the board runs a development build [deadbeef] (replace_dev_builds is off)",
+            ),
+            (
+                UpdateDecision::RefuseNonRelease {
+                    kind_label: "Dirty".to_string(),
+                    value: "1a2b3c4d-dirty".to_string(),
+                },
+                PolicyMode::Manual,
+                "refused: the board runs a dirty build [1a2b3c4d-dirty] (replace_dev_builds is off)",
+            ),
+            (
+                UpdateDecision::RefuseNonRelease {
+                    kind_label: "Unknown".to_string(),
+                    value: "mystery".to_string(),
+                },
+                PolicyMode::Manual,
+                "refused: the board runs an unrecognized build [mystery] (replace_dev_builds is off)",
+            ),
+            (
+                UpdateDecision::DeferUnresponsive {
+                    reason: "timeout".to_string(),
+                },
+                PolicyMode::Manual,
+                "deferred: the board did not respond (timeout)",
+            ),
+            (
+                UpdateDecision::DeferCliError {
+                    reason: "permission denied".to_string(),
+                },
+                PolicyMode::Manual,
+                "deferred: could not query the board (permission denied)",
+            ),
+            (
+                UpdateDecision::RefuseMissingLastGood,
+                PolicyMode::Manual,
+                "refused: no last-good image is recorded for rollback (require_last_good is on; run `stakhal-agent adopt` first)",
+            ),
+            (
+                UpdateDecision::SkipFailedTag {
+                    tag: "v0.1.1".to_string(),
+                },
+                PolicyMode::Manual,
+                "skipped: v0.1.1 previously failed and will not be retried automatically (run `stakhal-agent clear-failed v0.1.1` to reset)",
+            ),
+            (
+                UpdateDecision::BlockedUntilIntervention { blocked_count: 5 },
+                PolicyMode::Manual,
+                "blocked: stopped after 5 failed attempts; run `stakhal-agent apply` or `stakhal-agent clear-failed` after investigating",
+            ),
+            (
+                UpdateDecision::TerminalFailed,
+                PolicyMode::Manual,
+                "failed: terminal rollback failure; manual recovery required (inspect the board and run `stakhal-agent adopt`)",
+            ),
+        ];
+
+        for (decision, mode, expected) in cases {
+            let actual = decision.format_human("v0.1.1", mode);
+            assert_eq!(actual, expected, "for decision {decision:?} ({mode:?})");
+            assert!(
+                !actual.contains('{') && !actual.contains('}'),
+                "output must not look like Rust debug formatting: {actual}"
+            );
+        }
     }
 }

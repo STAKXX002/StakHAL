@@ -26,7 +26,11 @@ enum Commands {
     /// Run the OTA polling/staging/installation daemon loop.
     Run,
     /// Poll once, verify the highest eligible release, and print what would happen.
-    Check,
+    Check {
+        /// Print machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
     /// Install a previously staged candidate release (manual mode).
     Apply {
         /// Optional strict release tag expected in staging (for example `v0.2.0`).
@@ -104,11 +108,12 @@ fn main() -> ExitCode {
                 &mut stderr,
             )
         }
-        Commands::Check => cmd_check(
+        Commands::Check { json } => cmd_check(
             &transport,
             &runner,
             &cfg,
             token.as_deref(),
+            json,
             &mut stdout,
             &mut stderr,
         ),

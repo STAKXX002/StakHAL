@@ -13,6 +13,7 @@ use crate::verify::{
     download_and_verify_release, sha256_hex, verify_release_bytes, verify_release_dir, VerifyError,
 };
 use semver::Version;
+use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -83,6 +84,54 @@ pub fn cmd_verify_release(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CheckOutcome {
+    NotModified,
+    NoEligibleReleases,
+    Evaluated {
+        candidate: String,
+        mode: PolicyMode,
+        #[serde(flatten)]
+        decision: UpdateDecision,
+    },
+}
+
+pub fn format_status_human(status: &AgentStatus) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!("Phase: {}", status.phase.as_human_str()));
+    lines.push(format!(
+        "Installed: {}",
+        status.installed_tag.as_deref().unwrap_or("none")
+    ));
+    match status.staged_tag.as_deref() {
+        Some(tag) => lines.push(format!(
+            "Staged: {tag} (run `stakhal-agent apply` to install)"
+        )),
+        None => lines.push("Staged: none".to_string()),
+    }
+    match status.last_good.as_ref() {
+        Some(lg) => {
+            let short_sha: String = lg.sha256.chars().take(12).collect();
+            lines.push(format!("Last good: {} (sha256: {short_sha}...)", lg.tag));
+        }
+        None => lines.push("Last good: none".to_string()),
+    }
+    if status.blocked_count > 0 {
+        lines.push(format!("Blocked count: {}", status.blocked_count));
+    }
+    if !status.failed_tags.is_empty() {
+        lines.push(format!("Failed tags: {}", status.failed_tags.join(", ")));
+    }
+    if let Some(attempt) = status.last_attempt.as_ref() {
+        lines.push(format!(
+            "Last attempt: {} ({} at {})",
+            attempt.tag, attempt.outcome, attempt.time
+        ));
+    }
+    lines.join("\n")
+}
+
 pub fn cmd_status(
     config: &AgentConfig,
     json: bool,
@@ -108,30 +157,7 @@ pub fn cmd_status(
             }
         }
     } else {
-        let _ = writeln!(out, "Phase: {:?}", status.phase);
-        let _ = writeln!(
-            out,
-            "Installed: {}",
-            status.installed_tag.as_deref().unwrap_or("<none>")
-        );
-        let _ = writeln!(
-            out,
-            "Staged: {}",
-            status.staged_tag.as_deref().unwrap_or("<none>")
-        );
-        let _ = writeln!(
-            out,
-            "Last good: {}",
-            status
-                .last_good
-                .as_ref()
-                .map(|l| l.tag.as_str())
-                .unwrap_or("<none>")
-        );
-        let _ = writeln!(out, "Blocked count: {}", status.blocked_count);
-        if !status.failed_tags.is_empty() {
-            let _ = writeln!(out, "Failed tags: {}", status.failed_tags.join(", "));
-        }
+        let _ = writeln!(out, "{}", format_status_human(&status));
     }
     AgentExitCode::Ok
 }
@@ -326,6 +352,7 @@ pub fn cmd_check(
     runner: &dyn CliRunner,
     config: &AgentConfig,
     github_token: Option<&str>,
+    json: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> AgentExitCode {
@@ -359,7 +386,13 @@ pub fn cmd_check(
 
     let selected = match poll {
         PollReleasesOutcome::NotModified { .. } => {
-            let _ = writeln!(out, "no changes (304 Not Modified)");
+            if json {
+                if let Ok(text) = serde_json::to_string_pretty(&CheckOutcome::NotModified) {
+                    let _ = writeln!(out, "{text}");
+                }
+            } else {
+                let _ = writeln!(out, "no changes since the last check (304 Not Modified)");
+            }
             return AgentExitCode::Ok;
         }
         PollReleasesOutcome::Selected { release, etag } => {
@@ -373,7 +406,15 @@ pub fn cmd_check(
             match release {
                 Some(r) => r,
                 None => {
-                    let _ = writeln!(out, "no eligible releases found");
+                    if json {
+                        if let Ok(text) =
+                            serde_json::to_string_pretty(&CheckOutcome::NoEligibleReleases)
+                        {
+                            let _ = writeln!(out, "{text}");
+                        }
+                    } else {
+                        let _ = writeln!(out, "no eligible releases found");
+                    }
                     return AgentExitCode::Ok;
                 }
             }
@@ -411,22 +452,27 @@ pub fn cmd_check(
         &state,
     );
 
-    match &decision {
-        UpdateDecision::ProceedToUpdate => match config.policy.mode {
-            PolicyMode::Manual => {
-                let _ = writeln!(
-                    out,
-                    "would stage {} (manual mode; run `apply` after review)",
-                    verified.manifest.tag
-                );
+    if json {
+        let payload = CheckOutcome::Evaluated {
+            candidate: verified.manifest.tag,
+            mode: config.policy.mode,
+            decision,
+        };
+        match serde_json::to_string_pretty(&payload) {
+            Ok(text) => {
+                let _ = writeln!(out, "{text}");
             }
-            PolicyMode::Auto => {
-                let _ = writeln!(out, "would install {} (auto mode)", verified.manifest.tag);
+            Err(e) => {
+                let _ = writeln!(err, "error serializing check output: {e}");
+                return AgentExitCode::Error;
             }
-        },
-        other => {
-            let _ = writeln!(out, "candidate {}: {:?}", verified.manifest.tag, other);
         }
+    } else {
+        let _ = writeln!(
+            out,
+            "{}",
+            decision.format_human(&verified.manifest.tag, config.policy.mode)
+        );
     }
 
     AgentExitCode::Ok
@@ -1096,7 +1142,7 @@ mod tests {
         runner.push_cli_ok(banner_json_release("v0.1.0"));
 
         assert_eq!(
-            cmd_check(&http, &runner, &cfg, None, &mut out, &mut err),
+            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
             AgentExitCode::Ok
         );
         let st = load_state(&cfg.paths.state_dir).unwrap();
@@ -1104,6 +1150,105 @@ mod tests {
         assert!(st.staged.is_none());
         assert!(st.installed_tag.is_none());
         assert_eq!(st.phase, AgentPhase::Idle);
+    }
+
+    #[test]
+    fn check_and_status_print_human_readable_and_json_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, kp) = setup_agent_env(tmp.path());
+        let http = FakeHttpTransport::new();
+        let runner = FakeCliRunner::new();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        // Seed last-good v0.1.0 so ProceedToUpdate triggers for v0.1.1.
+        let fw010 = b"fw-0.1.0";
+        let lg = store_last_good_image(&cfg.paths.state_dir, "v0.1.0", fw010, &sha256_hex(fw010))
+            .unwrap();
+        save_state_and_status(
+            &cfg.paths.state_dir,
+            &AgentState {
+                installed_tag: Some("v0.1.0".to_string()),
+                last_good: Some(lg),
+                phase: AgentPhase::RolledBack,
+                failed_tags: vec!["v0.0.9".to_string()],
+                blocked_count: 2,
+                last_attempt: Some(AttemptRecord {
+                    tag: "v0.0.9".to_string(),
+                    outcome: "rolled_back".to_string(),
+                    cli_exit_code: Some(2),
+                    time: "2026-12-20T00:00:00Z".to_string(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // status human-readable uses friendly phase label, not Rust Debug name
+        cmd_status(&cfg, false, &mut out, &mut err);
+        let status_human = String::from_utf8(out.clone()).unwrap();
+        assert!(status_human.contains("Phase: rolled back"));
+        assert!(status_human.contains("Installed: v0.1.0"));
+        assert!(status_human.contains("Staged: none"));
+        assert!(status_human.contains("Blocked count: 2"));
+        assert!(status_human.contains("Failed tags: v0.0.9"));
+        assert!(status_human.contains("Last attempt: v0.0.9 (rolled_back at 2026-12-20T00:00:00Z)"));
+        assert!(!status_human.contains("RolledBack"));
+
+        // status --json keeps machine representation
+        out.clear();
+        cmd_status(&cfg, true, &mut out, &mut err);
+        let status_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(status_json["phase"], "rolled_back");
+        assert_eq!(status_json["installed_tag"], "v0.1.0");
+
+        // Reset to Idle for check tests
+        let mut st = load_state(&cfg.paths.state_dir).unwrap();
+        st.phase = AgentPhase::Idle;
+        st.blocked_count = 0;
+        save_state_and_status(&cfg.paths.state_dir, &st).unwrap();
+
+        // check human-readable: up to date
+        let fw = b"fw-0.1.0".to_vec();
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.1.0", &fw, "etag-up");
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        out.clear();
+        assert_eq!(
+            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap().trim(),
+            "up to date: the board runs v0.1.0"
+        );
+
+        // check --json: up to date machine form
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.1.0", &fw, "etag-up2");
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        out.clear();
+        assert_eq!(
+            cmd_check(&http, &runner, &cfg, None, true, &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        let check_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(check_json["outcome"], "evaluated");
+        assert_eq!(check_json["candidate"], "v0.1.0");
+        assert_eq!(check_json["decision"], "up_to_date");
+        assert_eq!(check_json["running_tag"], "v0.1.0");
+
+        // check human-readable: update available in manual mode
+        let fw_next = b"fw-0.1.1".to_vec();
+        publish_to_fake_http(&http, &cfg.source.repo, &kp, "v0.1.1", &fw_next, "etag-new");
+        runner.push_cli_ok(banner_json_release("v0.1.0"));
+        out.clear();
+        assert_eq!(
+            cmd_check(&http, &runner, &cfg, None, false, &mut out, &mut err),
+            AgentExitCode::Ok
+        );
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap().trim(),
+            "v0.1.1 is available and verified (signature, sha256, mcu, preset). Mode is manual: run `stakhal-agent apply`"
+        );
     }
 
     #[test]

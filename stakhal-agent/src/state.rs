@@ -19,6 +19,18 @@ pub enum AgentPhase {
     Failed,
 }
 
+impl AgentPhase {
+    pub fn as_human_str(self) -> &'static str {
+        match self {
+            AgentPhase::Idle => "idle",
+            AgentPhase::Staged => "staged",
+            AgentPhase::RolledBack => "rolled back",
+            AgentPhase::Blocked => "blocked",
+            AgentPhase::Failed => "failed (manual recovery required)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastGoodRecord {
     pub tag: String,
