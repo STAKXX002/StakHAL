@@ -1,0 +1,35 @@
+stateDiagram-v2
+    [*] --> Idle : initial state or adopt
+
+    Idle --> Checking : poll tick (run) or apply with nothing staged
+    Checking --> Idle : 304 (no candidate), up to date, refused, or skipped failed_tag
+    Checking --> Verifying : candidate downloaded (200 or reused 304)
+    Verifying --> Idle : verification failed (ETag NOT stored) or refused by decision table
+    Verifying --> Staged : verified and ProceedToUpdate (assets staged atomically)
+    Checking --> Blocked : unresponsive/CLI error reaches max_blocked_retries
+    Verifying --> Blocked : unresponsive/CLI error reaches max_blocked_retries
+
+    Staged --> Installing : manual apply (confirmed or --yes) or auto mode [unverified on HW]
+    Staged --> Idle : board already running staged tag
+    Staged --> Staged : user declines prompt or gate.command returns non-zero
+
+    Installing --> Idle : stakhal-cli exit 0 (last_good updated, staged cleared)
+    Installing --> Blocked : exit 4 reaches max_blocked_retries
+    Installing --> Staged : exit 4 below max_blocked_retries or exit 5 (invalid plan/manifest)
+    Installing --> RolledBack : exit 2 or 3, rollback succeeds (tag added to failed_tags) [unverified on HW]
+    Installing --> Failed : exit 2 or 3, rollback fails or no last_good (exit 70) [unverified on HW]
+
+    RolledBack --> Checking : next poll tick (failed tag is never auto-retried)
+    RolledBack --> Idle : clear-failed <tag> or adopt
+
+    Blocked --> Idle : clear-failed <tag> or adopt
+    Blocked --> Installing : operator runs apply (manual override after review)
+
+    Failed --> [*] : terminal exit 70 (systemd RestartPreventExitStatus=70; manual adopt required)
+
+    note right of Checking
+        Persisted AgentPhase values:
+        Idle, Staged, RolledBack, Blocked, Failed.
+        Transient in-flight phases:
+        Checking, Verifying, Installing.
+    end note
