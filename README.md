@@ -326,8 +326,8 @@ The repository `.cargo/config.toml` configures `linker = "aarch64-linux-gnu-gcc"
 
 - **Cryptographic & integrity verification**: Downloads only data (`manifest.json`, `manifest.json.minisig`, `firmware.bin`) over HTTPS from allowlisted GitHub hosts, verifies the `minisign` signature against the pinned public key before parsing `manifest.json`, enforces `mcu`/`preset`/`size_bytes` bounds, and verifies actual firmware size and SHA-256.
 - **Conservative hardware policy**: Defaults to `manual` staging (`apply`), refuses downgrades (`allow_downgrade = false`) and dev/dirty/unknown firmware (`replace_dev_builds = false`) unless explicitly enabled, checks `[gate].command` before flashing, delegates all flashing/locking/banner verification to `stakhal-cli`, and rolls back to the recorded `last-good` image on failure (exiting with code `70` on terminal rollback failure so systemd does not restart-loop).
-- **Commands**: `run`, `check`, `apply [--tag T]`, `adopt --artifact F --tag vX.Y.Z [--manifest M --signature S]`, `status [--json]`, `clear-failed <tag>`, `verify-release <dir>`.
-- **Deployment**: See [deploy/INSTALL.md](deploy/INSTALL.md), [deploy/config.example.toml](deploy/config.example.toml), [deploy/project/stakhal.toml](deploy/project/stakhal.toml), and [deploy/stakhal-agent.service](deploy/stakhal-agent.service).
+- **Commands**: `run [--once] [--poll-interval-s N]`, `check [--refresh] [--json]`, `apply [--tag T] [--yes]`, `adopt --artifact F --tag vX.Y.Z [--manifest M --signature S]`, `status [--json]`, `clear-failed <tag>`, `verify-release <dir>`.
+- **Deployment & Architecture**: See [docs/ota/README.md](docs/ota/README.md), [deploy/INSTALL.md](deploy/INSTALL.md), [deploy/config.example.toml](deploy/config.example.toml), [deploy/project/stakhal.toml](deploy/project/stakhal.toml), and [deploy/stakhal-agent.service](deploy/stakhal-agent.service).
 
 ---
 
