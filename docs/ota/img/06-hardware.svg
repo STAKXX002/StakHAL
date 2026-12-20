@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 512" width="680" height="512" font-family="system-ui, sans-serif">
+  <!-- Opaque white background -->
+  <rect x="0" y="0" width="680" height="512" fill="#ffffff"/>
+
+  <!-- Panel A: Current prototype -->
+  <rect x="30" y="18" width="620" height="222" rx="10" fill="#fafafa" stroke="#9aa0a6" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="46" y="38" font-size="12" fill="#5f6368">Panel A: Current prototype (verified CLI flash + BUILD check)</text>
+
+  <!-- Panel A device boxes -->
+  <rect x="50" y="54" width="124" height="156" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="112" y="128" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Raspberry Pi 4</text>
+  <text x="112" y="146" text-anchor="middle" font-size="12" fill="#5f6368">host + agent</text>
+
+  <rect x="506" y="54" width="124" height="156" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="568" y="128" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">Nucleo-F446RE</text>
+  <text x="568" y="146" text-anchor="middle" font-size="12" fill="#5f6368">STM32F446RET6</text>
+
+  <!-- Wire 1: GPIO14 (TXD) -> PC11 (USART3 RX) -->
+  <line x1="174" y1="74" x2="499" y2="74" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="498,69 506,74 498,79" fill="#0f766e"/>
+  <text x="182" y="68" font-size="12" fill="#134e4a">GPIO14 (TXD)</text>
+  <text x="496" y="68" text-anchor="end" font-size="12" fill="#202124">PC11 (USART3 RX)</text>
+
+  <!-- Wire 2: GPIO15 (RXD) <- PC10 (USART3 TX) -->
+  <line x1="506" y1="104" x2="181" y2="104" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="182,99 174,104 182,109" fill="#0f766e"/>
+  <text x="182" y="98" font-size="12" fill="#134e4a">GPIO15 (RXD)</text>
+  <text x="496" y="98" text-anchor="end" font-size="12" fill="#202124">PC10 (USART3 TX)</text>
+
+  <!-- Wire 3: USB cable to ST-Link -->
+  <line x1="181" y1="138" x2="499" y2="138" stroke="#5f6368" stroke-width="1.8"/>
+  <polygon points="182,133 174,138 182,143" fill="#5f6368"/>
+  <polygon points="498,133 506,138 498,143" fill="#5f6368"/>
+  <text x="340" y="131" text-anchor="middle" font-size="12" fill="#202124">USB to ST-Link (power, SWD, USART2 VCP)</text>
+
+  <!-- Wire 4: BOOT0 (GPIO17) dashed grey -->
+  <line x1="174" y1="170" x2="506" y2="170" stroke="#8c9196" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="182" y="164" font-size="12" fill="#5f6368">GPIO17</text>
+  <text x="496" y="164" text-anchor="end" font-size="12" fill="#5f6368">BOOT0</text>
+
+  <!-- Wire 5: NRST (GPIO6) dashed grey -->
+  <line x1="174" y1="198" x2="506" y2="198" stroke="#8c9196" stroke-width="1.2" stroke-dasharray="5 4"/>
+  <text x="182" y="192" font-size="12" fill="#5f6368">GPIO6</text>
+  <text x="496" y="192" text-anchor="end" font-size="12" fill="#5f6368">NRST</text>
+
+  <text x="340" y="226" text-anchor="middle" font-size="12" fill="#5f6368">UART bootloader route, not used for OTA, flaky</text>
+
+  <!-- Panel B: Planned custom PCB -->
+  <rect x="30" y="260" width="620" height="214" rx="10" fill="#fafafa" stroke="#9aa0a6" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="46" y="280" font-size="12" fill="#5f6368">Panel B: Custom PCB (planned, not yet tested on a real target)</text>
+
+  <!-- Panel B device boxes (dashed = planned) -->
+  <rect x="50" y="296" width="124" height="142" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <text x="112" y="362" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Raspberry Pi 4</text>
+  <text x="112" y="380" text-anchor="middle" font-size="12" fill="#5f6368">planned</text>
+
+  <rect x="506" y="296" width="124" height="142" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <text x="568" y="362" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">Custom PCB</text>
+  <text x="568" y="380" text-anchor="middle" font-size="12" fill="#5f6368">planned</text>
+
+  <!-- Serial J10 USART2 -->
+  <line x1="181" y1="322" x2="499" y2="322" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <polygon points="182,317 174,322 182,327" fill="#0f766e"/>
+  <polygon points="498,317 506,322 498,327" fill="#0f766e"/>
+  <text x="182" y="315" font-size="12" fill="#134e4a">GPIO14 / 15</text>
+  <text x="496" y="315" text-anchor="end" font-size="12" fill="#202124">J10 USART2</text>
+
+  <!-- OpenOCD bit-banged SWD J11 -->
+  <line x1="174" y1="358" x2="499" y2="358" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <polygon points="498,353 506,358 498,363" fill="#0f766e"/>
+  <text x="182" y="352" font-size="12" fill="#134e4a">GPIO22 (SWCLK)</text>
+  <text x="496" y="352" text-anchor="end" font-size="12" fill="#202124">J11 SWCLK</text>
+
+  <line x1="181" y1="388" x2="499" y2="388" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <polygon points="182,383 174,388 182,393" fill="#0f766e"/>
+  <polygon points="498,383 506,388 498,393" fill="#0f766e"/>
+  <text x="182" y="382" font-size="12" fill="#134e4a">GPIO23 (SWDIO)</text>
+  <text x="496" y="382" text-anchor="end" font-size="12" fill="#202124">J11 SWDIO</text>
+
+  <line x1="174" y1="418" x2="499" y2="418" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <polygon points="498,413 506,418 498,423" fill="#0f766e"/>
+  <text x="182" y="412" font-size="12" fill="#134e4a">GPIO6 (NRST)</text>
+  <text x="496" y="412" text-anchor="end" font-size="12" fill="#202124">J11 NRST</text>
+
+  <text x="340" y="459" text-anchor="middle" font-size="12" fill="#5f6368">OpenOCD bit-banged SWD: planned, not yet tested on a real target</text>
+
+  <!-- Legend -->
+  <line x1="30" y1="494" x2="54" y2="494" stroke="#0f766e" stroke-width="1.5"/>
+  <text x="60" y="498" font-size="12" fill="#5f6368">Active OTA link</text>
+  <line x1="170" y1="494" x2="194" y2="494" stroke="#8c9196" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <text x="200" y="498" font-size="12" fill="#5f6368">Unused / planned link</text>
+  <rect x="348" y="489" width="14" height="10" rx="2" fill="#ffffff" stroke="#5f6368" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="368" y="498" font-size="12" fill="#5f6368">Dashed box: planned on hardware</text>
+</svg>
