@@ -1,0 +1,51 @@
+flowchart LR
+    subgraph UNTRUSTED["Untrusted Zone (Network & Release Assets)"]
+        NET["GitHub Releases over HTTPS"]
+        DATA["Release content treated as DATA ONLY<br/>(manifest.json, .minisig, firmware.bin;<br/>no code or scripts executed)"]
+        NET --> DATA
+    end
+
+    subgraph ROOT_TRUST["Trust Root (Admin-Owned /etc)"]
+        PK["Pinned public key<br/>/etc/stakhal-agent/minisign.pub<br/>(PLACEHOLDER refused on install & start)"]
+        CFG["/etc/stakhal-agent/config.toml<br/>(mode = manual, allow_downgrade = false,<br/>replace_dev_builds = false, require_last_good = true)"]
+    end
+
+    subgraph AGENT["stakhal-agent Boundary (Service User: nest)"]
+        ALLOW["HTTPS allowlist only<br/>(api.github.com, github.com,<br/>objects.githubusercontent.com,<br/>release-assets.githubusercontent.com)<br/>No disallowed redirects"]
+        VERIFY["Verify minisign signature BEFORE<br/>parsing manifest.json;<br/>enforce mcu, preset, size & SHA-256<br/>(max manifest 64 KiB, sig 4 KiB, fw 512 KiB)"]
+        POLICY["Safety policy & gate<br/>- Never moves hardware<br/>- Manual mode by default<br/>- apply refuses non-TTY without --yes<br/>- gate.command argv (no shell)"]
+        STATE["Atomic state & rollback image<br/>/var/lib/stakhal-agent/<br/>- state.json (fsync + rename + dir fsync)<br/>- last-good/tag/firmware.bin"]
+    end
+
+    subgraph CLI["stakhal-cli Hardware Boundary"]
+        LOCK["Exclusive flock<br/>/run/lock/stakhal-flash.lock"]
+        SALLOW["Serial write allowlist<br/>(STOP, BUILD, STAGE, POS)"]
+        FLASH["SWD flasher (st-flash)<br/>+ post-flash BUILD verification<br/>[unverified on HW]"]
+    end
+
+    subgraph HW["STM32F446 Target"]
+        MCU["STM32 Flash (0x08000000)<br/>& UART3 (/dev/serial0)"]
+    end
+
+    DATA -->|"streaming download"| ALLOW
+    ALLOW --> VERIFY
+    PK -.->|"read-only trust anchor"| VERIFY
+    CFG -.->|"policy rules"| POLICY
+    VERIFY --> POLICY
+    POLICY -->|"stage & keep rollback copy"| STATE
+    POLICY -->|"delegate flash [unverified on HW]"| LOCK
+    STATE -.->|"rollback image [unverified on HW]"| LOCK
+    LOCK --> SALLOW
+    SALLOW --> FLASH
+    FLASH --> MCU
+
+    subgraph LEGEND["Legend"]
+        L1["Verified on Pi 4 (Dec 2026): pinned key, tamper rejection exit 2, HTTPS check"]
+        L2["Unverified on HW: live flash lock/allowlist run, rollback, systemd hardening"]
+    end
+
+    style L1 fill:#e6f4ea,stroke:#137333,color:#137333
+    style L2 fill:#fef7e0,stroke:#b06000,color:#b06000
+    style UNTRUSTED fill:#fce8e6,stroke:#c5221f,color:#202124
+    style ROOT_TRUST fill:#e8f0fe,stroke:#1a73e8,color:#202124
+    style FLASH fill:#fef7e0,stroke:#b06000,color:#202124
