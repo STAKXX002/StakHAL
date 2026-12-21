@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
 ### Added
 - Headless `stakhal-toolchain` workspace crate containing GTK-free build, flash, probe discovery, serial parsing, Git snapshot, traceability, HIL runner, and the validated `FlashPlan` executor (`CommandRunner`, `SerialBackend`, `GpioBackend`, `SerialSession`, `FlashLock`).
 - Feature-gated `SerialportBackend` (`serial` feature, `default-features = false` without `libudev`) and `GpioCdevBackend` (`uart-bootloader` + `gpio-cdev` features using pure-Rust `gpiocdev`) with 3-attempt sync retry and `ExecError::FlashInterrupted` guard once `"Write to memory"` begins.
