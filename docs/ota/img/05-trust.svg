@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 416" width="680" height="416" font-family="system-ui, sans-serif">
+  <!-- Opaque white background -->
+  <rect x="0" y="0" width="680" height="416" fill="#ffffff"/>
+
+  <!-- Zone 1: Untrusted inputs (grey) -->
+  <rect x="30" y="18" width="620" height="108" rx="10" fill="#fafafa" stroke="#9aa0a6" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="46" y="38" font-size="12" fill="#5f6368">Untrusted inputs (outside the Pi)</text>
+
+  <!-- 3 centered boxes: x = 126, 278, 430 (gap = 28) -->
+  <rect x="126" y="54" width="124" height="56" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="188" y="78" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">GitHub API</text>
+  <text x="188" y="96" text-anchor="middle" font-size="12" fill="#5f6368">HTTPS allowlist</text>
+
+  <line x1="250" y1="82" x2="271" y2="82" stroke="#5f6368" stroke-width="1.4"/>
+  <polygon points="270,77 278,82 270,87" fill="#5f6368"/>
+
+  <rect x="278" y="54" width="124" height="56" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="340" y="78" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">Release files</text>
+  <text x="340" y="96" text-anchor="middle" font-size="12" fill="#5f6368">data only</text>
+
+  <line x1="402" y1="82" x2="423" y2="82" stroke="#d9534f" stroke-width="1.4"/>
+  <polygon points="422,77 430,82 422,87" fill="#d9534f"/>
+
+  <rect x="430" y="54" width="124" height="56" rx="8" fill="#fdecea" stroke="#d9534f" stroke-width="1.2"/>
+  <text x="492" y="78" text-anchor="middle" font-size="14" font-weight="500" fill="#7f1d1d">Bad signature</text>
+  <text x="492" y="96" text-anchor="middle" font-size="12" fill="#5f6368">rejected (exit 2)</text>
+
+  <!-- Zone 2: Trusted boundary on the Pi (teal) -->
+  <rect x="30" y="160" width="620" height="214" rx="10" fill="#f0fdfa" stroke="#0d9488" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="206" y="180" font-size="12" fill="#0f766e">Trusted boundary on the Raspberry Pi</text>
+
+  <!-- Arrow from Release files down to Public key check (drawn on top of container fill) -->
+  <polyline points="340,110 340,142 188,142 188,191" fill="none" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="183,190 188,198 193,190" fill="#0f766e"/>
+  <rect x="202" y="133" width="124" height="16" fill="#ffffff"/>
+  <text x="264" y="145" text-anchor="middle" font-size="12" fill="#0f766e">verify before parse</text>
+
+  <!-- Row 1: Policy & trust root (3 centered boxes) -->
+  <rect x="126" y="198" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="188" y="222" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Public key</text>
+  <text x="188" y="240" text-anchor="middle" font-size="12" fill="#5f6368">pinned in /etc</text>
+
+  <rect x="278" y="198" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="340" y="222" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Manual mode</text>
+  <text x="340" y="240" text-anchor="middle" font-size="12" fill="#5f6368">default policy</text>
+
+  <rect x="430" y="198" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="492" y="222" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">No motion</text>
+  <text x="492" y="240" text-anchor="middle" font-size="12" fill="#5f6368">never moves HW</text>
+
+  <!-- Row 2: Execution guards (3 centered boxes) -->
+  <rect x="126" y="282" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="188" y="306" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Serial list</text>
+  <text x="188" y="324" text-anchor="middle" font-size="12" fill="#5f6368">4 commands only</text>
+
+  <rect x="278" y="282" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="340" y="306" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Flash lock</text>
+  <text x="340" y="324" text-anchor="middle" font-size="12" fill="#5f6368">/run/lock flock</text>
+
+  <rect x="430" y="282" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <text x="492" y="306" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Rollback copy</text>
+  <text x="492" y="324" text-anchor="middle" font-size="12" fill="#5f6368">unverified</text>
+
+  <text x="340" y="360" text-anchor="middle" font-size="12" fill="#0f766e">Serial allowlist: STOP, BUILD, STAGE, POS</text>
+
+  <!-- Legend -->
+  <rect x="30" y="392" width="14" height="10" rx="2" fill="#f1f3f4" stroke="#8c9196" stroke-width="1"/>
+  <text x="50" y="401" font-size="12" fill="#5f6368">Untrusted / external</text>
+  <rect x="186" y="392" width="14" height="10" rx="2" fill="#e6f7f5" stroke="#0f766e" stroke-width="1"/>
+  <text x="206" y="401" font-size="12" fill="#5f6368">Trusted on Pi</text>
+  <rect x="304" y="392" width="14" height="10" rx="2" fill="#fdecea" stroke="#d9534f" stroke-width="1"/>
+  <text x="324" y="401" font-size="12" fill="#5f6368">Rejected</text>
+  <rect x="396" y="392" width="14" height="10" rx="2" fill="#ffffff" stroke="#0f766e" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="416" y="401" font-size="12" fill="#5f6368">Dashed: unverified on hardware</text>
+</svg>

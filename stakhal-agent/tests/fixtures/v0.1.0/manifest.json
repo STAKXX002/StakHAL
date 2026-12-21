@@ -1,0 +1,10 @@
+{
+  "tag": "v0.1.0",
+  "commit": "7ad60294dce51ce3cab72e9a85f30351be94bc26",
+  "expected_banner": "AA_BUILD: v0.1.0",
+  "mcu": "STM32F446RET6",
+  "preset": "Release",
+  "size_bytes": 29248,
+  "sha256": "64cc36e8e6c56e7c765a78784d40d8ad873b42d4b72f112c82b9c797b22be73a",
+  "created_at": "2026-12-19T17:58:57Z"
+}

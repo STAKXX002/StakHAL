@@ -861,3 +861,133 @@ fn cli_banner_expect_accepts_both_forms_both_prefixes_whitespace_and_dirty() {
         );
     }
 }
+
+#[test]
+fn cli_flash_works_with_manifest_only_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let artifact = tmp.path().join("staged-v0.1.0.bin");
+    fs::write(&artifact, b"FAKEBIN").unwrap();
+    fs::write(
+        tmp.path().join("stakhal.toml"),
+        "adapter = \"stm32-cube\"\n\n[flash]\nmethod = \"swd\"\nprogrammer = \"st-flash\"\n\n[serial]\nport = \"/dev/serial0\"\nbaud = 115200\n",
+    )
+    .unwrap();
+
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let detect_code = detect_command(tmp.path(), false, &mut out, &mut err);
+    assert_eq!(detect_code, CliExitCode::Ok);
+    assert!(String::from_utf8_lossy(&out).contains("stm32-cube"));
+
+    let runner = FakeCommandRunner::new();
+    let mut serial = FakeSerialBackend::new();
+    serial.push_rx_line("AA_BUILD: v0.0.9");
+    serial.push_rx_line("AA_BUILD: v0.1.0");
+    out.clear();
+    err.clear();
+
+    let flash_code = flash_command_with_backends(
+        tmp.path(),
+        &FlashOptions {
+            artifact: Some(artifact),
+            expect: Some("v0.1.0".to_string()),
+            skip_if_current: true,
+            lock_path: Some(tmp.path().join("manifest-only.lock")),
+            ..Default::default()
+        },
+        &runner,
+        &mut serial,
+        #[cfg(feature = "uart-bootloader")]
+        None,
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(flash_code, CliExitCode::Ok);
+    assert_eq!(runner.recorded_calls().len(), 1);
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("verified: v0.1.0 (Release)"));
+}
+
+#[test]
+fn cli_banner_json_exposes_value_kind_and_distinguishes_unresponsive() {
+    let cases = [
+        (
+            "AA_BUILD: v0.1.0",
+            CliExitCode::Ok,
+            Some(("v0.1.0", "Release")),
+        ),
+        (
+            "AA_BUILD: v0.1.0-3-g1234abcd",
+            CliExitCode::Ok,
+            Some(("v0.1.0-3-g1234abcd", "Dev")),
+        ),
+        (
+            "AA_BUILD: baf24479-dirty",
+            CliExitCode::BannerRejected,
+            Some(("baf24479-dirty", "Dirty")),
+        ),
+        (
+            "AA_BUILD: mystery",
+            CliExitCode::BannerRejected,
+            Some(("mystery", "Unknown")),
+        ),
+    ];
+
+    for (line, expected_exit, expected_fields) in cases {
+        let mut serial = FakeSerialBackend::new();
+        serial.push_rx_line(line);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = banner_command_with_backend(
+            &BannerOptions {
+                port: "/dev/serial0".to_string(),
+                timeout_ms: 400,
+                json: true,
+                ..Default::default()
+            },
+            &mut serial,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, expected_exit, "line={line:?}");
+        let stdout = String::from_utf8(out).unwrap();
+        let events: Vec<serde_json::Value> = stdout
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let banner_ev = events
+            .iter()
+            .find(|e| e["event"] == "banner")
+            .expect("banner json event must be emitted whenever a banner line was read");
+        let (exp_val, exp_label) = expected_fields.unwrap();
+        assert_eq!(banner_ev["value"], exp_val);
+        assert_eq!(banner_ev["kind_label"], exp_label);
+    }
+
+    // Firmware unresponsive: exit code 4, error JSON event, and NO banner event
+    let mut silent = FakeSerialBackend::new();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = banner_command_with_backend(
+        &BannerOptions {
+            port: "/dev/serial0".to_string(),
+            timeout_ms: 120,
+            json: true,
+            ..Default::default()
+        },
+        &mut silent,
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, CliExitCode::PolicyRefused);
+    let stdout = String::from_utf8(out).unwrap();
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(events.iter().all(|e| e["event"] != "banner"));
+    let last_ev = events.last().unwrap();
+    assert_eq!(last_ev["event"], "error");
+    assert_eq!(last_ev["exit_code"], 4);
+}

@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 658" width="680" height="658" font-family="system-ui, sans-serif">
+  <!-- Opaque white background -->
+  <rect x="0" y="0" width="680" height="658" fill="#ffffff"/>
+
+  <!-- Sequence container -->
+  <rect x="30" y="18" width="620" height="408" rx="10" fill="#fafafa" stroke="#9aa0a6" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <text x="46" y="38" font-size="12" fill="#5f6368">One flash sequence (SWD FlashPlan steps)</text>
+
+  <!-- Vertical lifelines (drawn behind header boxes and arrows) -->
+  <line x1="112" y1="108" x2="112" y2="412" stroke="#0d9488" stroke-width="1.2" stroke-dasharray="4 4"/>
+  <line x1="264" y1="108" x2="264" y2="412" stroke="#0d9488" stroke-width="1.2" stroke-dasharray="4 4"/>
+  <line x1="416" y1="108" x2="416" y2="412" stroke="#0d9488" stroke-width="1.2" stroke-dasharray="4 4"/>
+  <line x1="568" y1="108" x2="568" y2="412" stroke="#8c9196" stroke-width="1.2" stroke-dasharray="4 4"/>
+
+  <!-- Actor boxes -->
+  <rect x="50" y="52" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="5 3"/>
+  <text x="112" y="76" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">stakhal-agent</text>
+  <text x="112" y="94" text-anchor="middle" font-size="12" fill="#5f6368">apply unverified</text>
+
+  <rect x="202" y="52" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="264" y="76" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">stakhal-cli</text>
+  <text x="264" y="94" text-anchor="middle" font-size="12" fill="#5f6368">locks &amp; runs</text>
+
+  <rect x="354" y="52" width="124" height="56" rx="8" fill="#e6f7f5" stroke="#0f766e" stroke-width="1.2"/>
+  <text x="416" y="76" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">Serial port</text>
+  <text x="416" y="94" text-anchor="middle" font-size="12" fill="#5f6368">/dev/serial0</text>
+
+  <rect x="506" y="52" width="124" height="56" rx="8" fill="#f1f3f4" stroke="#8c9196" stroke-width="1.2"/>
+  <text x="568" y="76" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">st-flash, STM32</text>
+  <text x="568" y="94" text-anchor="middle" font-size="12" fill="#5f6368">SWD 0x08000000</text>
+
+  <!-- Step 1: agent -> cli -->
+  <line x1="112" y1="138" x2="257" y2="138" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="256,133 264,138 256,143" fill="#0f766e"/>
+  <rect x="122" y="121" width="132" height="14" fill="#fafafa"/>
+  <text x="188" y="132" text-anchor="middle" font-size="12" fill="#134e4a">1. flash --expect vX.Y.Z</text>
+
+  <!-- Step 2: cli -> serial: open + read BUILD -->
+  <line x1="264" y1="170" x2="409" y2="170" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="408,165 416,170 408,175" fill="#0f766e"/>
+  <rect x="278" y="153" width="124" height="14" fill="#fafafa"/>
+  <text x="340" y="164" text-anchor="middle" font-size="12" fill="#134e4a">2. open, read BUILD</text>
+
+  <!-- Reply: current version -->
+  <line x1="416" y1="196" x2="271" y2="196" stroke="#5f6368" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <polygon points="272,191 264,196 272,201" fill="#5f6368"/>
+  <rect x="284" y="179" width="112" height="14" fill="#fafafa"/>
+  <text x="340" y="190" text-anchor="middle" font-size="12" fill="#5f6368">AA_BUILD: v0.1.0</text>
+
+  <!-- Step 3: cli -> serial: STOP -->
+  <line x1="264" y1="226" x2="409" y2="226" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="408,221 416,226 408,231" fill="#0f766e"/>
+  <rect x="298" y="209" width="84" height="14" fill="#fafafa"/>
+  <text x="340" y="220" text-anchor="middle" font-size="12" fill="#134e4a">3. send STOP</text>
+
+  <!-- Step 4: cli -> serial: release -->
+  <line x1="264" y1="256" x2="409" y2="256" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="408,251 416,256 408,261" fill="#0f766e"/>
+  <rect x="280" y="239" width="120" height="14" fill="#fafafa"/>
+  <text x="340" y="250" text-anchor="middle" font-size="12" fill="#134e4a">4. release serial port</text>
+
+  <!-- Step 5: cli -> st-flash, STM32 (crosses serial lifeline cleanly with opaque label bg) -->
+  <line x1="264" y1="290" x2="561" y2="290" stroke="#5f6368" stroke-width="1.4"/>
+  <polygon points="560,285 568,290 560,295" fill="#5f6368"/>
+  <rect x="330" y="272" width="174" height="15" fill="#fafafa"/>
+  <text x="417" y="284" text-anchor="middle" font-size="12" fill="#202124">5. st-flash write + verify</text>
+
+  <line x1="568" y1="316" x2="271" y2="316" stroke="#5f6368" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <polygon points="272,311 264,316 272,321" fill="#5f6368"/>
+  <rect x="366" y="299" width="100" height="14" fill="#fafafa"/>
+  <text x="416" y="310" text-anchor="middle" font-size="12" fill="#5f6368">reset done / error</text>
+
+  <!-- Step 6: cli -> serial: reopen + read BUILD -->
+  <line x1="264" y1="348" x2="409" y2="348" stroke="#0f766e" stroke-width="1.4"/>
+  <polygon points="408,343 416,348 408,353" fill="#0f766e"/>
+  <rect x="272" y="331" width="136" height="14" fill="#fafafa"/>
+  <text x="340" y="342" text-anchor="middle" font-size="12" fill="#134e4a">6. reopen, read BUILD</text>
+
+  <line x1="416" y1="374" x2="271" y2="374" stroke="#5f6368" stroke-width="1.2" stroke-dasharray="4 3"/>
+  <polygon points="272,369 264,374 272,379" fill="#5f6368"/>
+  <rect x="284" y="357" width="112" height="14" fill="#fafafa"/>
+  <text x="340" y="368" text-anchor="middle" font-size="12" fill="#5f6368">AA_BUILD: vX.Y.Z</text>
+
+  <!-- Step 7: cli -> agent: exit code -->
+  <line x1="264" y1="402" x2="119" y2="402" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4 3"/>
+  <polygon points="120,397 112,402 120,407" fill="#0f766e"/>
+  <rect x="130" y="385" width="116" height="14" fill="#fafafa"/>
+  <text x="188" y="396" text-anchor="middle" font-size="12" fill="#134e4a">7. exit 0, 2, 3, 4, 5</text>
+
+  <!-- Exit code table -->
+  <text x="46" y="452" font-size="14" font-weight="500" fill="#202124">What stakhal-agent does for each stakhal-cli exit code</text>
+
+  <rect x="46" y="462" width="588" height="28" rx="4" fill="#f1f3f4" stroke="#8c9196" stroke-width="1"/>
+  <text x="76" y="480" text-anchor="middle" font-size="12" font-weight="500" fill="#202124">Code</text>
+  <text x="190" y="480" text-anchor="middle" font-size="12" font-weight="500" fill="#202124">Meaning</text>
+  <text x="456" y="480" text-anchor="middle" font-size="12" font-weight="500" fill="#202124">Agent action</text>
+
+  <!-- Row 0 -->
+  <rect x="46" y="490" width="588" height="28" fill="#e6f7f5" stroke="#0f766e" stroke-width="0.8"/>
+  <text x="76" y="508" text-anchor="middle" font-size="14" font-weight="500" fill="#134e4a">0</text>
+  <text x="190" y="508" text-anchor="middle" font-size="12" fill="#202124">Verified match</text>
+  <text x="456" y="508" text-anchor="middle" font-size="12" fill="#134e4a">Record success, save new last good</text>
+
+  <!-- Row 2 -->
+  <rect x="46" y="518" width="588" height="28" fill="#fdecea" stroke="#d9534f" stroke-width="0.8"/>
+  <text x="76" y="536" text-anchor="middle" font-size="14" font-weight="500" fill="#7f1d1d">2</text>
+  <text x="190" y="536" text-anchor="middle" font-size="12" fill="#202124">Banner mismatch</text>
+  <text x="456" y="536" text-anchor="middle" font-size="12" fill="#7f1d1d">Roll back to last good (unverified)</text>
+
+  <!-- Row 3 -->
+  <rect x="46" y="546" width="588" height="28" fill="#fdecea" stroke="#d9534f" stroke-width="0.8"/>
+  <text x="76" y="564" text-anchor="middle" font-size="14" font-weight="500" fill="#7f1d1d">3</text>
+  <text x="190" y="564" text-anchor="middle" font-size="12" fill="#202124">Flash failed</text>
+  <text x="456" y="564" text-anchor="middle" font-size="12" fill="#7f1d1d">Roll back to last good (unverified)</text>
+
+  <!-- Row 4 -->
+  <rect x="46" y="574" width="588" height="28" fill="#fafafa" stroke="#8c9196" stroke-width="0.8"/>
+  <text x="76" y="592" text-anchor="middle" font-size="14" font-weight="500" fill="#202124">4</text>
+  <text x="190" y="592" text-anchor="middle" font-size="12" fill="#202124">Policy / lock / busy</text>
+  <text x="456" y="592" text-anchor="middle" font-size="12" fill="#5f6368">Wait and retry later (no rollback)</text>
+
+  <!-- Row 5 -->
+  <rect x="46" y="602" width="588" height="28" rx="0" fill="#fdecea" stroke="#d9534f" stroke-width="0.8"/>
+  <text x="76" y="620" text-anchor="middle" font-size="14" font-weight="500" fill="#7f1d1d">5</text>
+  <text x="190" y="620" text-anchor="middle" font-size="12" fill="#202124">Bad plan / manifest</text>
+  <text x="456" y="620" text-anchor="middle" font-size="12" fill="#7f1d1d">Stop without rollback</text>
+
+  <!-- Column dividers for table -->
+  <line x1="108" y1="462" x2="108" y2="630" stroke="#9aa0a6" stroke-width="0.8"/>
+  <line x1="276" y1="462" x2="276" y2="630" stroke="#9aa0a6" stroke-width="0.8"/>
+
+  <!-- Legend -->
+  <text x="46" y="648" font-size="12" fill="#5f6368">Note: failed rollback enters terminal Failed state (process exit 70).</text>
+</svg>
